@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Black Friday Sale | Ambuja &amp; ACC</title>
+  <meta name="description" content="Bought ACC Gold Water Shield or Ambuja Kawach this Black Friday? Upload your bill and participate." />
+  <meta name="theme-color" content="#0a0a0b" />
+  <meta property="og:title" content="Ambuja &amp; ACC Black Friday Sale" />
+  <meta property="og:description" content="Upload your bill and participate in the Black Friday offer." />
+  <meta property="og:image" content="assets/kv.jpg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <a class="skip" href="#participate">Skip to form</a>
+
+  <!-- ============ HEADER ============ -->
+  <header class="topbar">
+    <div class="wrap topbar__inner">
+      <div class="brands" aria-label="Ambuja and ACC">
+        <!-- Replace with official logo files: assets/logo-ambuja.svg, assets/logo-acc.svg -->
+        <img class="brands__logo" src="assets/logo-ambuja.png" alt="Ambuja Cement" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'brands__text',textContent:'AMBUJA'}))" />
+        <span class="brands__sep" aria-hidden="true"></span>
+        <img class="brands__logo" src="assets/logo-acc.png" alt="ACC" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'brands__text',textContent:'ACC'}))" />
+      </div>
+      <a class="btn btn--sm btn--ghost" href="#participate">Participate</a>
+    </div>
+  </header>
+
+  <main>
+    <!-- ============ HERO / KV ============ -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero__glow" aria-hidden="true"></div>
+      <div class="wrap hero__grid">
+        <div class="hero__copy">
+          <p class="eyebrow"><span class="dot"></span> Limited period offer</p>
+          <h1 id="hero-title" class="hero__title">
+            <span class="hero__line">Black</span>
+            <span class="hero__line hero__line--outline">Friday</span>
+            <span class="hero__line hero__line--gold">Sale</span>
+          </h1>
+          <p class="hero__sub">Bought <strong>ACC Gold Water Shield</strong> or <strong>Ambuja Kawach</strong>? Upload your bill in under a minute and you're in.</p>
+          <div class="hero__cta">
+            <a class="btn btn--gold" href="#participate">Upload your bill
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+            </a>
+            <a class="btn btn--ghost" href="#how">How it works</a>
+          </div>
+          <div class="countdown" id="countdown" hidden aria-live="polite">
+            <span class="countdown__label">Offer ends in</span>
+            <div class="countdown__cells">
+              <div><b data-cd="d">00</b><small>Days</small></div>
+              <div><b data-cd="h">00</b><small>Hrs</small></div>
+              <div><b data-cd="m">00</b><small>Min</small></div>
+              <div><b data-cd="s">00</b><small>Sec</small></div>
+            </div>
+          </div>
+        </div>
+
+        <figure class="hero__kv">
+          <!-- Approved KV goes here: assets/kv.jpg (desktop) and assets/kv-mobile.jpg (mobile) -->
+          <picture>
+            <source media="(max-width: 720px)" srcset="assets/kv-mobile.jpg" />
+            <img src="assets/kv.jpg" alt="Ambuja and ACC Black Friday Sale key visual" onerror="this.closest('.hero__kv').classList.add('is-placeholder')" />
+          </picture>
+          <div class="hero__kv-fallback" aria-hidden="true">
+            <span class="tag">KV</span>
+            <span>Approved key visual</span>
+          </div>
+        </figure>
+      </div>
+
+      <div class="ticker" aria-hidden="true">
+        <div class="ticker__track">
+          <span>Black Friday</span><i>✦</i><span>ACC Gold Water Shield</span><i>✦</i><span>Ambuja Kawach</span><i>✦</i><span>Upload your bill</span><i>✦</i>
+          <span>Black Friday</span><i>✦</i><span>ACC Gold Water Shield</span><i>✦</i><span>Ambuja Kawach</span><i>✦</i><span>Upload your bill</span><i>✦</i>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ HOW IT WORKS ============ -->
+    <section class="how" id="how" aria-labelledby="how-title">
+      <div class="wrap">
+        <p class="eyebrow eyebrow--muted">3 simple steps</p>
+        <h2 id="how-title" class="section-title">How to participate</h2>
+        <ol class="steps">
+          <li class="step">
+            <span class="step__num">01</span>
+            <h3>Buy</h3>
+            <p>Purchase ACC Gold Water Shield or Ambuja Kawach from any authorised dealer during the sale.</p>
+          </li>
+          <li class="step">
+            <span class="step__num">02</span>
+            <h3>Fill in</h3>
+            <p>Enter your name, phone number, product, quantity and bill number below.</p>
+          </li>
+          <li class="step">
+            <span class="step__num">03</span>
+            <h3>Upload</h3>
+            <p>Snap a clear photo of your bill and submit. You'll get a confirmation on your phone.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- ============ FORM ============ -->
+    <section class="participate" id="participate" aria-labelledby="form-title">
+      <div class="wrap participate__grid">
+        <div class="participate__intro">
+          <p class="eyebrow eyebrow--muted">Entry form</p>
+          <h2 id="form-title" class="section-title">Register your purchase</h2>
+          <p class="muted">All fields are required. Keep your original bill safe, you may need it for verification.</p>
+
+          <div class="products">
+            <div class="product product--acc">
+              <span class="product__brand">ACC</span>
+              <span class="product__name">Gold Water Shield</span>
+            </div>
+            <div class="product product--ambuja">
+              <span class="product__brand">Ambuja</span>
+              <span class="product__name">Kawach</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <form id="entry-form" class="form" novalidate>
+            <div class="field">
+              <label for="name">Full name</label>
+              <input id="name" name="name" type="text" autocomplete="name" placeholder="As on your bill" maxlength="80" required />
+              <p class="field__error" data-for="name"></p>
+            </div>
+
+            <div class="field">
+              <label for="phone">Phone number</label>
+              <div class="input-group">
+                <span class="input-group__prefix">+91</span>
+                <input id="phone" name="phone" type="tel" inputmode="numeric" autocomplete="tel-national" placeholder="10-digit mobile number" maxlength="16" required />
+              </div>
+              <p class="field__error" data-for="phone"></p>
+            </div>
+
+            <div class="field">
+              <span class="label" id="product-label">Product purchased</span>
+              <div class="select">
+                <select id="product" name="product" aria-labelledby="product-label" required>
+                  <option value="" disabled selected>Select product</option>
+                  <option value="ACC Gold Water Shield">ACC Gold Water Shield</option>
+                  <option value="Ambuja Kawach">Ambuja Kawach</option>
+                </select>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+              </div>
+              <p class="field__error" data-for="product"></p>
+            </div>
+
+            <div class="row">
+              <div class="field">
+                <label for="quantity">Quantity of bags</label>
+                <div class="stepper">
+                  <button type="button" class="stepper__btn" data-step="-1" aria-label="Decrease quantity">−</button>
+                  <input id="quantity" name="quantity" type="number" inputmode="numeric" min="1" max="9999" step="1" placeholder="0" required />
+                  <button type="button" class="stepper__btn" data-step="1" aria-label="Increase quantity">+</button>
+                </div>
+                <p class="field__error" data-for="quantity"></p>
+              </div>
+
+              <div class="field">
+                <label for="billNo">Bill no.</label>
+                <input id="billNo" name="billNo" type="text" autocomplete="off" placeholder="e.g. INV-20341" maxlength="40" required />
+                <p class="field__error" data-for="billNo"></p>
+              </div>
+            </div>
+
+            <div class="field">
+              <span class="label" id="bill-label">Upload bill image</span>
+              <label class="drop" id="drop" for="bill">
+                <input id="bill" name="bill" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf" aria-labelledby="bill-label" required />
+                <div class="drop__empty">
+                  <span class="drop__icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3" /></svg>
+                  </span>
+                  <span class="drop__title"><span class="only-touch">Tap to take a photo or choose a file</span><span class="only-pointer">Drag &amp; drop or <u>browse</u></span></span>
+                  <span class="drop__hint">JPG, PNG, WEBP or PDF · max 10 MB</span>
+                </div>
+                <div class="drop__preview" hidden>
+                  <img alt="Bill preview" />
+                  <div class="drop__file">
+                    <span class="drop__filename"></span>
+                    <span class="drop__filesize"></span>
+                  </div>
+                  <button type="button" class="drop__remove" aria-label="Remove file">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                  </button>
+                </div>
+              </label>
+              <p class="field__error" data-for="bill"></p>
+            </div>
+
+            <div class="field field--check">
+              <label class="check">
+                <input id="terms" name="terms" type="checkbox" required />
+                <span class="check__box" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10" /></svg></span>
+                <span>I agree to the <button type="button" class="link" data-open-terms>Terms &amp; Conditions</button> and consent to be contacted on the number provided.</span>
+              </label>
+              <p class="field__error" data-for="terms"></p>
+            </div>
+
+            <!-- Honeypot: bots fill this, humans never see it -->
+            <input type="text" name="company" tabindex="-1" autocomplete="off" class="hp" aria-hidden="true" />
+
+            <button class="btn btn--gold btn--block" type="submit" id="submit">
+              <span class="btn__label">Submit entry</span>
+              <span class="spinner" aria-hidden="true"></span>
+            </button>
+            <p class="form__status" id="form-status" role="alert"></p>
+          </form>
+
+          <div class="success" id="success" hidden tabindex="-1">
+            <div class="success__badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10" /></svg>
+            </div>
+            <h3>You're in!</h3>
+            <p>Thanks, <strong data-success-name></strong>. Your entry has been received. We'll send a confirmation to <strong data-success-phone></strong>.</p>
+            <p class="success__ref">Reference ID <code data-success-ref></code></p>
+            <button type="button" class="btn btn--ghost" id="another">Submit another bill</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ T&C ============ -->
+    <section class="terms" id="terms-section" aria-labelledby="terms-title">
+      <div class="wrap">
+        <details class="accordion">
+          <summary><h2 id="terms-title">Terms &amp; Conditions</h2><span class="accordion__icon" aria-hidden="true"></span></summary>
+          <div class="accordion__body" id="terms-content">
+            <!-- PLACEHOLDER T&C: replace with final document from client -->
+            <ol>
+              <li>This offer is valid only on purchases of ACC Gold Water Shield and Ambuja Kawach made during the Black Friday promotional period.</li>
+              <li>Participants must be residents of India and 18 years of age or older.</li>
+              <li>Each bill number can be submitted only once. Duplicate entries will be rejected.</li>
+              <li>The uploaded bill must be clear, legible and show the dealer name, date, product and quantity.</li>
+              <li>The organiser reserves the right to verify any entry and request the original bill.</li>
+              <li>Benefits are non-transferable and cannot be exchanged for cash.</li>
+              <li>The organiser reserves the right to modify or withdraw the offer without prior notice.</li>
+              <li>Personal data shared will be used only for the purpose of this promotion.</li>
+              <li>Any disputes are subject to the exclusive jurisdiction of the courts in [City].</li>
+            </ol>
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer__inner">
+      <p>© <span id="year"></span> Ambuja Cements Ltd. &amp; ACC Ltd. All rights reserved.</p>
+      <nav aria-label="Footer">
+        <a href="#terms-section" data-open-terms>Terms</a>
+        <a href="#">Privacy Policy</a>
+      </nav>
+    </div>
+  </footer>
+
+  <!-- Sticky mobile CTA -->
+  <a class="sticky-cta" href="#participate" id="sticky-cta">Upload your bill</a>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
