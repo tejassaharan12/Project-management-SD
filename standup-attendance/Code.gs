@@ -13,9 +13,9 @@
 
 const CLUSTERS = {
   Mcnroe: {
-    MEETING_CODE: 'abc-defg-hij',                 // from the Meet link: meet.google.com/abc-defg-hij
-    STANDUP_TIME: '10:00',                        // 24h, in the time zone set in appsscript.json
-    REPORT_RECIPIENTS: ['manager@yourcompany.com'],
+    MEETING_CODE: 'jha-iuhd-cmp',                 // from the Meet link: meet.google.com/abc-defg-hij
+    STANDUP_TIME: '14:15',                        // 24h, in the time zone set in appsscript.json
+    REPORT_RECIPIENTS: ['tejas.saharan@storydigital.in'],
     SLACK_WEBHOOK_URL: '',                        // optional
   },
   // When the pilot works, add the next cluster here, e.g.
@@ -25,12 +25,12 @@ const CLUSTERS = {
 const SETTINGS = {
   LATE_GRACE_MINUTES: 5,       // joined later than start + this = Late
   MIN_MINUTES_PRESENT: 3,      // stayed less than this = Absent
-  DAILY_CHECK_HOUR: 12,        // when the daily check runs (after every standup has ended)
+  DAILY_CHECK_HOUR: 15,        // when the daily check runs (after every standup has ended)
   WORK_DAYS: [1, 2, 3, 4, 5],  // 1 = Mon ... 7 = Sun
   REPORT_WEEKDAY: 'FRIDAY',
   REPORT_HOUR: 18,
   FLAG_ABSENCES_PER_WEEK: 2,   // highlight people with this many absences or more
-  ADMIN_EMAIL: '',             // gets an email if a daily check fails. Blank = the script owner
+  ADMIN_EMAIL: 'tejas.saharan@storydigital.in',// gets an email if a daily check fails. Blank = the script owner
 };
 
 /* ================ NO NEED TO EDIT BELOW HERE ================ */
