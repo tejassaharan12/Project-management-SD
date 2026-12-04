@@ -1,45 +1,28 @@
-# Standup attendance tracker (cluster-wise, Google Sheet only)
+# Standup attendance tracker (Google Sheet only)
 
-Checks who joined each cluster's standup on Google Meet and keeps everything in one Google Sheet. It doesn't post to Slack and doesn't send report emails. The only email is an alert to the admin if a check fails.
+Checks who joined each cluster's Google Meet standup. The results go into one tab.
 
 ## Tabs
 
-| Tab | What it's for | Who edits it |
-|---|---|---|
-| **Clusters** | Each cluster's Meet link and standup time | You, when a time changes or a cluster is added |
-| **Roster** | Everyone tracked, and which cluster they're in | You |
-| **Leave** | Approved leave (shows as Excused, not Absent) | You |
-| **Log** | One row per person per standup | Automatic |
-| **This Week** | Monday to today: who missed, per cluster, most missed at the top | Automatic, updated after every check |
-| **History** | Every finished week, newest on top | Automatic, every Monday morning |
-| **Setup Check** | Result of Standup > Check setup | Automatic |
+| Tab | What it is |
+|---|---|
+| **Clusters** | One row per cluster: name, Meet link, standup time (24-hour, for example `10:30`), Active Y/N. Edit this tab to change a time or add a cluster. |
+| **Roster** | One row per person: name (optional, worked out from the email), email, cluster, Meet name if it's different, Active Y/N. |
+| **Attendance** | Filled in automatically. One row per person per week: **Week** (for example `7-11 Dec`), **Cluster**, **Name**, **Days missed**, **Standups held**. Newest week on top, most missed first. Rows with 2+ missed days are red. Use the filter on the header row to show a single cluster or week. |
+
+There's also a hidden **Log** tab that holds the raw daily results. You don't need to open it.
 
 ## How it runs
 
-- **Every hour,** it looks at each cluster. About 60 minutes after that cluster's standup time, it checks attendance once and writes it to Log and This Week. Because it reads the time from the Clusters tab, **changing a time is just editing the cell**. You don't need to touch the code or re-run setup.
-- **Every Monday around 6am,** last week's results are saved to History and This Week starts fresh.
-- **Red** means the person missed 2 or more standups that week. **Yellow** means they missed one or were late.
+The script runs every hour. About an hour after each cluster's standup time, it checks that day's call once and updates the Attendance tab. Changing a time in Clusters takes effect automatically.
 
-## Common changes
+A person counts as having missed the standup if they didn't join, or stayed less than 3 minutes. Days with no call on the link don't count as standups held.
 
-- **Change a standup time:** edit the time in the Clusters tab in 24-hour format (for example `10:30`).
-- **Add a cluster:** add a row to Clusters (name, Meet link, time, `Y`), then put its people in the Roster with exactly the same cluster name. Run Standup > Check setup to confirm.
-- **Pause a cluster:** set Active to `N` in Clusters.
-- **Someone's Meet name doesn't match:** they show up as "Unmatched" in the Log. Add that name to their "Meet display name(s)" cell, then use Re-check a past date…
+## Menu (Standup)
 
-## Install / update
+- **Check setup:** shows a pop-up listing anything that's wrong, including Meet names it can't match to the Roster.
+- **Update attendance now:** checks today right away. Use it only after the standup has ended, or anyone yet to join counts as missed.
+- **Re-check last 7 days:** redoes the past week, for example after fixing a name on the Roster.
+- **Install / reset:** run once after pasting new code.
 
-1. Extensions > Apps Script: replace `Code.gs` with this folder's copy, and `appsscript.json` if it changed. Save.
-2. Reload the sheet, then click **Standup > Install / reset**. This creates the Clusters and History tabs and switches to the hourly schedule. It doesn't delete any of your data.
-3. Fill in the **Clusters** tab, then run **Standup > Check setup**.
-
-The script must be installed by the Google account that organizes the standup meetings. Google only shares attendance with the organizer.
-
-## Rules (in SETTINGS at the top of Code.gs)
-
-| Status | Rule |
-|---|---|
-| Present | Joined by start time + 5 minutes and stayed at least 3 minutes |
-| Late | Joined more than 5 minutes after start |
-| Absent | Didn't join, or stayed less than 3 minutes |
-| Excused | On the Leave tab for that date |
+The script must be installed by the Google account that organizes the standup meetings.
