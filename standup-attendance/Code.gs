@@ -76,10 +76,16 @@ function setup() {
 
   // Removes every old trigger in this project, including any from an earlier script.
   ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('runDailyCheck').timeBased().everyDays(1).atHour(SETTINGS.DAILY_CHECK_HOUR).create();
-  ScriptApp.newTrigger('sendWeeklyReport').timeBased()
-    .onWeekDay(ScriptApp.WeekDay[SETTINGS.REPORT_WEEKDAY]).atHour(SETTINGS.REPORT_HOUR).create();
+  const problems = [];
+  try {
+    ScriptApp.newTrigger('runDailyCheck').timeBased().everyDays(1).atHour(SETTINGS.DAILY_CHECK_HOUR).create();
+  } catch (e) { problems.push('Daily check schedule: ' + e.message); }
+  try {
+    ScriptApp.newTrigger('sendWeeklyReport').timeBased().everyWeeks(1)
+      .onWeekDay(ScriptApp.WeekDay[SETTINGS.REPORT_WEEKDAY]).atHour(SETTINGS.REPORT_HOUR).create();
+  } catch (e) { problems.push('Weekly report schedule: ' + e.message); }
 
+  if (problems.length) throw new Error('Setup could not finish:\n' + problems.join('\n'));
   ss.toast('Tabs and schedule are ready. Next: fill in Roster, then Standup > Check setup.', 'Standup', 10);
 }
 
@@ -447,12 +453,15 @@ function roster_() {
   const sh = SpreadsheetApp.getActive().getSheetByName(TAB.ROSTER);
   if (!sh || sh.getLastRow() < 2) throw new Error('Roster tab is empty. Add your team first.');
   return sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS.Roster.length).getValues()
-    .filter(r => String(r[0]).trim())
+    .filter(r => String(r[0]).trim() || String(r[1]).trim())
     .map(r => {
+      const fromEmail = nameFromEmail_(r[1]);           // abhishek.arora@... -> Abhishek Arora
+      const name = String(r[0]).trim() || fromEmail;
       const aliases = String(r[3] || '').split(',').map(norm_).filter(Boolean);
-      aliases.push(norm_(r[0]));
+      aliases.push(norm_(name));
+      if (fromEmail) aliases.push(norm_(fromEmail));
       return {
-        name: String(r[0]).trim(),
+        name: name,
         cluster: norm_(r[2]),
         active: String(r[4]).trim().toUpperCase() !== 'N',
         aliases: aliases.filter((a, i) => aliases.indexOf(a) === i),
@@ -501,4 +510,9 @@ function shiftDate_(dateStr, days) {
   return d.toISOString().slice(0, 10);
 }
 function pad_(hhmm) { const p = String(hhmm).split(':'); return ('0' + p[0]).slice(-2) + ':' + p[1]; }
+function nameFromEmail_(email) {
+  const local = String(email || '').trim().split('@')[0];
+  if (!local) return '';
+  return local.split(/[._-]+/).filter(Boolean).map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+}
 function norm_(s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(); }
