@@ -243,10 +243,10 @@ function postDailySlack_(dateStr) {
     const rows = log.filter(r => r.cluster === norm_(c));
     if (!rows.length || rows.some(r => r.status === 'No meeting')) return;
     const tracked = rows.filter(r => ['Present', 'Late', 'Absent', 'Excused'].indexOf(r.status) !== -1);
-    const missed = tracked.filter(r => r.status === 'Absent').map(r => r.name);
+    const missed = tracked.filter(r => r.status === 'Absent').map(r => r.name).sort();
     const day = prettyDate_(dateStr, 'EEE d MMM');
     postSlack_(slackUrl_(), missed.length
-      ? '*' + c + ' standup, ' + day + '*\n:x: Didn\'t join (' + missed.length + ' of ' + tracked.length + '): ' + missed.join(', ')
+      ? '*' + c + ' standup, ' + day + '*\n:x: Didn\'t join (' + missed.length + ' of ' + tracked.length + '):\n' + missed.map(n => '• ' + n).join('\n')
       : '*' + c + ' standup, ' + day + '*\n:white_check_mark: Everyone joined.');
   });
 }
@@ -369,14 +369,17 @@ function sendWeeklyReport() {
   if (SETTINGS.SLACK_WEEKLY && slackUrl_()) {
     const blocks = parts.map(p => {
       if (!p.held) return '*' + p.cluster + '*: no standups this week.';
-      const missed = p.list.filter(s => s.Absent).map(s => s.name + ' (' + s.Absent + ')');
-      return '*' + p.cluster + '* (' + p.held + ' standup' + (p.held === 1 ? '' : 's') + '): ' +
-        (missed.length ? missed.length + ' of ' + p.list.length + ' people missed\n' + missed.join(', ') : 'everyone attended :white_check_mark:');
+      // Most days missed first, then A to Z. One person per line.
+      const missed = p.list.filter(s => s.Absent)
+        .sort((a, b) => b.Absent - a.Absent || a.name.localeCompare(b.name))
+        .map(s => '• ' + s.name + ': ' + s.Absent + ' of ' + p.held);
+      return '*' + p.cluster + '* (' + p.held + ' standup' + (p.held === 1 ? '' : 's') + ')\n' +
+        (missed.length ? missed.length + ' of ' + p.list.length + ' people missed:\n' + missed.join('\n') : 'Everyone attended :white_check_mark:');
     });
     const days = log.filter(r => r.status !== 'No meeting').map(r => r.date).sort();
     const first = days.length ? days[0] : from, last = days.length ? days[days.length - 1] : to;
     postSlack_(slackUrl_(), ':calendar: *Weekly standup attendance, ' + prettyDate_(first, 'd MMM') + (last !== first ? ' to ' + prettyDate_(last, 'd MMM') : '') + '*\n' +
-      '_(days missed in brackets)_\n\n' + blocks.join('\n\n'));
+      blocks.join('\n\n'));
   }
 }
 
