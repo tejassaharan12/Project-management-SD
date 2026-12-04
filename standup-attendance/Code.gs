@@ -159,8 +159,18 @@ function checkSetup() {
     add('PASS', label + ': meeting history', records.length + ' call(s) in the last 14 days. Latest: ' +
       Utilities.formatDate(new Date(records[0].startTime), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
 
-    // Dry run on the latest call: who would match the roster, who would not.
-    const att = attendeesFromRecords_([records[0]]);
+    // Dry run on the latest call that has participant data: who would match the roster, who would not.
+    let att = {}, used = null;
+    for (let i = 0; i < records.length && !used; i++) {
+      att = attendeesFromRecords_([records[i]]);
+      if (Object.keys(att).length) used = records[i];
+    }
+    if (!used) {
+      return add('WARN', label + ': latest call', 'Google has no participant list for these calls yet. ' +
+        'This usually fills in within a few minutes of a call ending. Run Check setup again later.');
+    }
+    add('INFO', label + ': call used for dry run', Utilities.formatDate(new Date(used.startTime), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm') +
+      '. People in it: ' + Object.keys(att).map(k => att[k].name + ' (' + att[k].minutes + ' min)').join(', '));
     const known = {};
     people.forEach(p => p.aliases.forEach(a => { known[a] = p; }));
     const matched = active.filter(p => p.aliases.some(a => att[a])).map(p => p.name);
@@ -192,7 +202,7 @@ function finishCheck_(rows) {
   sh.clear();
   sh.getRange(1, 1).setValue('Setup check, ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm')).setFontWeight('bold');
   sh.getRange(2, 1, 1, 3).setValues([['Result', 'Item', 'Detail']]).setFontWeight('bold');
-  sh.getRange(3, 1, rows.length, 3).setValues(rows);
+  sh.getRange(3, 1, rows.length, 3).setNumberFormat('@').setValues(rows);
   const colors = { PASS: '#d9f2d9', FAIL: '#fbd5d5', WARN: '#fff0c2', INFO: '#ffffff' };
   sh.getRange(3, 1, rows.length, 1).setBackgrounds(rows.map(r => [colors[r[0]] || '#ffffff']));
   sh.setColumnWidth(1, 70); sh.setColumnWidth(2, 260); sh.setColumnWidth(3, 700);
