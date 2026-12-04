@@ -1,49 +1,44 @@
 /**
  * Standup attendance tracker for Google Meet, cluster by cluster.
+ * Everything is managed in this Google Sheet. No Slack, no emails (except an error alert).
  *
- * Every weekday: checks who joined each cluster's standup and logs
- * Present / Late / Absent / Excused per person (Log tab).
- * Every week: emails each cluster's report to that cluster's recipients.
+ *   Clusters   each cluster's Meet link and standup time. Edit here to change times or add clusters.
+ *   Roster     who belongs to which cluster
+ *   Leave      approved leave (those days count as Excused, not Absent)
+ *   Log        one row per person per standup (filled automatically)
+ *   This Week  who missed standups this week, per cluster, most missed first (updates after every check)
+ *   History    every finished week, saved each Monday morning
  *
- * Use the "Standup" menu in the sheet. Start with "Check setup".
- * The script must be installed by the Google account that ORGANIZES the standups.
+ * The script must be installed by the Google account that ORGANIZES the standup meetings.
  */
 
-/* ===================== EDIT THIS PART ===================== */
-
-const CLUSTERS = {
-  Mcnroe: {
-    MEETING_CODE: 'jha-iuhd-cmp',                 // from the Meet link: meet.google.com/abc-defg-hij
-    STANDUP_TIME: '14:15',                        // 24h, in the time zone set in appsscript.json
-    REPORT_RECIPIENTS: ['tejas.saharan@storydigital.in'],  // weekly email. Set to [] to turn it off
-  },
-  // When the pilot works, add the next cluster here, e.g.
-  // ClusterB: { MEETING_CODE: 'xxx-xxxx-xxx', STANDUP_TIME: '10:30', REPORT_RECIPIENTS: ['...'] },
-};
+/* ===================== SETTINGS (rarely need changing) ===================== */
 
 const SETTINGS = {
   LATE_GRACE_MINUTES: 5,       // joined later than start + this = Late
   MIN_MINUTES_PRESENT: 3,      // stayed less than this = Absent
-  DAILY_CHECK_HOUR: 15,        // when the daily check runs (after every standup has ended)
+  CHECK_AFTER_MINUTES: 60,     // attendance is checked this long after each standup starts
   WORK_DAYS: [1, 2, 3, 4, 5],  // 1 = Mon ... 7 = Sun
-  REPORT_WEEKDAY: 'FRIDAY',
-  REPORT_HOUR: 18,
-  FLAG_ABSENCES_PER_WEEK: 2,   // highlight people with this many absences or more
-  SLACK_DAILY: true,           // post "who didn't join today" after each daily check
-  SLACK_WEEKLY: true,          // post the cluster-wise weekly summary on REPORT_WEEKDAY
-  ADMIN_EMAIL: 'tejas.saharan@storydigital.in',// gets an email if a daily check fails. Blank = the script owner
+  FLAG_ABSENCES_PER_WEEK: 2,   // highlighted red in This Week / History
+  ADMIN_EMAIL: 'tejas.saharan@storydigital.in', // only gets an email if a check fails
 };
 
-/* ================ NO NEED TO EDIT BELOW HERE ================ */
+/* ================= NO NEED TO EDIT BELOW HERE ================= */
 
-const TAB = { ROSTER: 'Roster', LEAVE: 'Leave', LOG: 'Log', CHECK: 'Setup Check' };
+const TAB = {
+  CLUSTERS: 'Clusters', ROSTER: 'Roster', LEAVE: 'Leave', LOG: 'Log',
+  WEEK: 'This Week', HISTORY: 'History', CHECK: 'Setup Check',
+};
 const HEADERS = {
+  Clusters: ['Cluster', 'Meet link or code', 'Standup time (24h, e.g. 10:30)', 'Active (Y/N)'],
   Roster: ['Name', 'Email', 'Cluster', 'Meet display name(s), comma separated', 'Active (Y/N)'],
   Leave: ['Date (yyyy-mm-dd)', 'Name', 'Reason'],
   Log: ['Date', 'Cluster', 'Name', 'Status', 'Joined at', 'Minutes late', 'Minutes in call', 'Note'],
+  History: ['Week of (Mon)', 'Cluster', 'Name', 'Days missed', 'Days late', 'Standups held', 'Missed on'],
 };
-const PLACEHOLDER_CODE = 'abc-defg-hij';
-const PLACEHOLDER_EMAIL = 'manager@yourcompany.com';
+const STARTER_CLUSTERS = [['Mcnroe', 'jha-iuhd-cmp', '14:15', 'Y']];
+const WEEK_HEADER = ['Cluster', 'Name', 'Days missed', 'Days late', 'Standups held', 'Missed on'];
+const RED = '#fbd5d5', YELLOW = '#fff0c2', WHITE = '#ffffff', GREEN = '#d9f2d9';
 
 /* ----------------------------------------------------------------- menu */
 
@@ -51,12 +46,10 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('Standup')
     .addItem('Check setup', 'checkSetup')
     .addSeparator()
-    .addItem("Run today's check now", 'runDailyCheck')
+    .addItem("Check today's standups now", 'checkTodayNow')
     .addItem('Re-check a past date…', 'recheckDatePrompt')
     .addItem('Re-check last 7 days', 'recheckLast7Days')
-    .addItem('Send weekly report now', 'sendWeeklyReport')
-    .addItem('Set Slack webhook…', 'setSlackWebhookPrompt')
-    .addItem('Send test Slack message', 'testSlack')
+    .addItem('Refresh This Week', 'refreshThisWeekMenu')
     .addSeparator()
     .addItem('Install / reset (tabs + schedule)', 'setup')
     .addToUi();
@@ -64,7 +57,7 @@ function onOpen() {
 
 /* ---------------------------------------------------------------- setup */
 
-/** Creates the tabs and the daily + weekly schedule. Safe to run again. */
+/** Creates missing tabs and the schedule. Safe to run again: it never deletes your data. */
 function setup() {
   const ss = SpreadsheetApp.getActive();
   Object.keys(HEADERS).forEach(name => {
@@ -77,19 +70,51 @@ function setup() {
     }
   });
 
-  // Removes every old trigger in this project, including any from an earlier script.
+  // Clusters tab: keep times/codes as plain text so Sheets does not turn "10:30" into a date.
+  const cl = ss.getSheetByName(TAB.CLUSTERS);
+  cl.getRange('B:C').setNumberFormat('@');
+  if (cl.getLastRow() < 2) cl.getRange(2, 1, STARTER_CLUSTERS.length, 4).setValues(STARTER_CLUSTERS);
+
   ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
   const problems = [];
+  try { ScriptApp.newTrigger('runScheduledChecks').timeBased().everyHours(1).create(); }
+  catch (e) { problems.push('Hourly check: ' + e.message); }
   try {
-    ScriptApp.newTrigger('runDailyCheck').timeBased().everyDays(1).atHour(SETTINGS.DAILY_CHECK_HOUR).create();
-  } catch (e) { problems.push('Daily check schedule: ' + e.message); }
-  try {
-    ScriptApp.newTrigger('sendWeeklyReport').timeBased().everyWeeks(1)
-      .onWeekDay(ScriptApp.WeekDay[SETTINGS.REPORT_WEEKDAY]).atHour(SETTINGS.REPORT_HOUR).create();
-  } catch (e) { problems.push('Weekly report schedule: ' + e.message); }
-
+    ScriptApp.newTrigger('closeWeek').timeBased().everyWeeks(1)
+      .onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(6).create();
+  } catch (e) { problems.push('Monday history save: ' + e.message); }
   if (problems.length) throw new Error('Setup could not finish:\n' + problems.join('\n'));
-  ss.toast('Tabs and schedule are ready. Next: fill in Roster, then Standup > Check setup.', 'Standup', 10);
+
+  refreshThisWeek_();
+  ss.toast('Ready. Set each cluster\'s link and time in the Clusters tab, then Standup > Check setup.', 'Standup', 10);
+}
+
+/* ------------------------------------------------------------- clusters */
+
+/** Active clusters from the Clusters tab. */
+function clusters_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(TAB.CLUSTERS);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 4).getDisplayValues()
+    .filter(r => r[0].trim() && r[3].trim().toUpperCase() !== 'N')
+    .map(r => ({ name: r[0].trim(), raw: r[1].trim(), code: meetCode_(r[1]), rawTime: r[2].trim(), time: parseTime_(r[2]) }));
+}
+
+/** Accepts a full Meet link or just the code. */
+function meetCode_(v) {
+  const m = String(v || '').toLowerCase().match(/[a-z]{3}-[a-z]{4}-[a-z]{3}/);
+  return m ? m[0] : '';
+}
+
+/** "10:30", "10:30:00", "9:05", "2:15 PM" -> "HH:MM" (24h). Returns '' if unreadable. */
+function parseTime_(v) {
+  const m = String(v || '').trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?$/i);
+  if (!m) return '';
+  let h = Number(m[1]);
+  const min = Number(m[2]);
+  if (m[3]) { const pm = m[3].toLowerCase() === 'pm'; if (h === 12) h = pm ? 12 : 0; else if (pm) h += 12; }
+  if (h > 23 || min > 59) return '';
+  return ('0' + h).slice(-2) + ':' + ('0' + min).slice(-2);
 }
 
 /* ---------------------------------------------------------- setup check */
@@ -107,120 +132,93 @@ function checkSetup() {
   Object.keys(HEADERS).forEach(name => {
     const sh = ss.getSheetByName(name);
     if (!sh) return add('FAIL', 'Tab "' + name + '"', 'Missing. Run Standup > Install / reset.');
-    const got = sh.getRange(1, 1, 1, HEADERS[name].length).getValues()[0].map(v => norm_(v));
-    const want = HEADERS[name].map(norm_);
-    if (got.join('|') !== want.join('|')) {
-      return add('FAIL', 'Tab "' + name + '"', 'Columns do not match (likely left over from the old script). ' +
-        'Rename or delete this tab, run Install / reset, and copy your data back. Expected: ' + HEADERS[name].join(' | '));
+    const got = sh.getRange(1, 1, 1, HEADERS[name].length).getValues()[0].map(norm_);
+    if (got.join('|') !== HEADERS[name].map(norm_).join('|')) {
+      return add('FAIL', 'Tab "' + name + '"', 'Columns do not match. Expected: ' + HEADERS[name].join(' | ') +
+        '. Rename or delete this tab, run Install / reset, and copy your data back.');
     }
     add('PASS', 'Tab "' + name + '"', 'Columns OK');
   });
 
-  // 2. Meet API connection
+  // 2. Meet API
   const probe = meetFetch_('conferenceRecords', { pageSize: 1 });
   if (probe.code === 200) add('PASS', 'Google Meet API', 'Connected. Cloud project is linked and the API is on.');
-  else {
-    add('FAIL', 'Google Meet API', explainMeetError_(probe.code, probe.text));
-    return finishCheck_(out);
-  }
+  else { add('FAIL', 'Google Meet API', explainMeetError_(probe.code, probe.text)); return finishCheck_(out); }
 
-  // 3. Each cluster
+  // 3. Clusters
+  const list = clusters_();
+  if (!list.length) add('FAIL', 'Clusters', 'No active clusters in the Clusters tab.');
   let roster = [];
   try { roster = roster_(); } catch (e) { add('FAIL', 'Roster', e.message); }
 
-  Object.keys(CLUSTERS).forEach(c => {
-    const cfg = CLUSTERS[c];
-    const label = 'Cluster "' + c + '"';
+  const known = {};
+  list.forEach(c => {
+    known[norm_(c.name)] = true;
+    const label = 'Cluster "' + c.name + '"';
+    if (!c.code) add('FAIL', label + ': Meet link', '"' + c.raw + '" has no Meet code. Paste the standup link, e.g. meet.google.com/abc-defg-hij');
+    else add('PASS', label + ': Meet link', c.code);
+    if (!c.time) add('FAIL', label + ': standup time', '"' + c.rawTime + '" is not a time. Use 24h, e.g. 10:30');
+    else add('PASS', label + ': standup time', c.time + '. Attendance is checked from about ' + addMinutes_(c.time, SETTINGS.CHECK_AFTER_MINUTES) + '.');
 
-    if (!/^[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(cfg.MEETING_CODE) || cfg.MEETING_CODE === PLACEHOLDER_CODE) {
-      add('FAIL', label + ': meeting code', '"' + cfg.MEETING_CODE + '" is not a real Meet code. Copy the xxx-xxxx-xxx part of the standup link.');
-    } else add('PASS', label + ': meeting code', cfg.MEETING_CODE);
-
-    if (!/^\d{1,2}:\d{2}$/.test(cfg.STANDUP_TIME)) add('FAIL', label + ': standup time', 'Use HH:MM, e.g. 10:00');
-    else add('PASS', label + ': standup time', cfg.STANDUP_TIME);
-
-    const mails = cfg.REPORT_RECIPIENTS || [];
-    const badMail = mails.filter(e => e === PLACEHOLDER_EMAIL || !/^\S+@\S+\.\S+$/.test(e));
-    if (badMail.length) add('FAIL', label + ': report email', 'Not a real address: ' + badMail.join(', '));
-    else if (mails.length) add('PASS', label + ': report email', mails.join(', '));
-    else add('INFO', label + ': report email', 'Off (REPORT_RECIPIENTS is empty)');
-
-
-    const people = roster.filter(p => p.cluster === norm_(c));
+    const people = roster.filter(p => p.cluster === norm_(c.name));
     const active = people.filter(p => p.active);
-    if (!active.length) add('FAIL', label + ': roster', 'Nobody in Roster with Cluster = "' + c + '" and Active = Y.');
-    else add('PASS', label + ': roster', active.length + ' active people: ' + active.map(p => p.name).join(', '));
+    if (!active.length) add('FAIL', label + ': roster', 'Nobody in Roster with Cluster = "' + c.name + '" and Active = Y.');
+    else add('PASS', label + ': roster', active.length + ' active people');
+    if (!c.code) return;
 
-    // Can we actually see this meeting's attendance?
-    if (cfg.MEETING_CODE === PLACEHOLDER_CODE) return;
-    const since = new Date(Date.now() - 14 * 86400000);
     let records;
     try {
       records = meetList_('conferenceRecords', {
-        filter: 'space.meeting_code = "' + cfg.MEETING_CODE + '" AND start_time >= "' + since.toISOString() + '"',
+        filter: 'space.meeting_code = "' + c.code + '" AND start_time >= "' + new Date(Date.now() - 14 * 86400000).toISOString() + '"',
       }, 'conferenceRecords');
     } catch (e) { return add('FAIL', label + ': meeting history', e.message); }
-
     if (!records.length) {
       return add('WARN', label + ': meeting history', 'No calls on this link in the last 14 days are visible to ' +
-        Session.getEffectiveUser().getEmail() + '. Either the code is wrong, nobody has joined it yet, ' +
-        'or this account is not the organizer. Attendance can only be read by the organizer.');
+        Session.getEffectiveUser().getEmail() + '. Either nobody has joined it yet, or this account is not the organizer.');
     }
     records.sort((a, b) => new Date(b.startTime) - new Date(a.startTime));
     add('PASS', label + ': meeting history', records.length + ' call(s) in the last 14 days. Latest: ' +
       Utilities.formatDate(new Date(records[0].startTime), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
 
-    // Dry run on the latest call that has participant data: who would match the roster, who would not.
     let att = {}, used = null;
     for (let i = 0; i < records.length && !used; i++) {
       att = attendeesFromRecords_([records[i]]);
       if (Object.keys(att).length) used = records[i];
     }
-    if (!used) {
-      return add('WARN', label + ': latest call', 'Google has no participant list for these calls yet. ' +
-        'This usually fills in within a few minutes of a call ending. Run Check setup again later.');
-    }
-    add('INFO', label + ': call used for dry run', Utilities.formatDate(new Date(used.startTime), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm') +
-      '. People in it: ' + Object.keys(att).map(k => att[k].name + ' (' + att[k].minutes + ' min)').join(', '));
-    const known = {};
-    people.forEach(p => p.aliases.forEach(a => { known[a] = p; }));
-    const matched = active.filter(p => p.aliases.some(a => att[a])).map(p => p.name);
-    const missing = active.filter(p => !p.aliases.some(a => att[a])).map(p => p.name);
-    const unknown = Object.keys(att).filter(k => !known[k]).map(k => att[k].name);
-    add('INFO', label + ': latest call, matched', matched.join(', ') || '(none)');
-    add('INFO', label + ': latest call, not seen', missing.join(', ') || '(none)');
-    add(unknown.length ? 'WARN' : 'PASS', label + ': latest call, unknown names',
-      unknown.length ? unknown.join(', ') + '. If any of these is a team member, add the name to their "Meet display name(s)" column.' : 'Every participant matched the roster.');
+    if (!used) return add('WARN', label + ': latest call', 'Google has no participant list for these calls yet. Run Check setup again later.');
+    const names = {};
+    people.forEach(p => p.aliases.forEach(a => { names[a] = true; }));
+    const unknown = Object.keys(att).filter(k => !names[k]).map(k => att[k].name);
+    add(unknown.length ? 'WARN' : 'PASS', label + ': names in latest call',
+      unknown.length ? 'Not on Roster: ' + unknown.join(', ') + '. If any is a team member, add that name to their "Meet display name(s)".'
+        : 'Everyone in the latest call matched the Roster.');
   });
 
-  // 4. Slack
-  if (slackUrl_()) add('PASS', 'Slack', 'Webhook saved. Daily post: ' + (SETTINGS.SLACK_DAILY ? 'on' : 'off') +
-    ', weekly post: ' + (SETTINGS.SLACK_WEEKLY ? 'on' : 'off') + '. Use Send test Slack message to confirm.');
-  else add('WARN', 'Slack', 'No webhook saved. Use Standup > Set Slack webhook…');
+  // Roster rows pointing at a cluster that is not in the Clusters tab (usually a typo)
+  const orphan = {};
+  roster.filter(p => p.active && !known[p.cluster]).forEach(p => { orphan[p.clusterRaw || '(blank)'] = (orphan[p.clusterRaw || '(blank)'] || 0) + 1; });
+  Object.keys(orphan).forEach(k => add('WARN', 'Roster cluster "' + k + '"', orphan[k] + ' active people are in a cluster that is not in the Clusters tab (or it is set to N). They are not tracked.'));
 
-  // 5. Schedule
+  // 4. Schedule
   const handlers = ScriptApp.getProjectTriggers().map(t => t.getHandlerFunction());
-  ['runDailyCheck', 'sendWeeklyReport'].forEach(fn => {
-    if (handlers.indexOf(fn) === -1) add('FAIL', 'Schedule: ' + fn, 'Not scheduled. Run Standup > Install / reset.');
-    else add('PASS', 'Schedule: ' + fn, fn === 'runDailyCheck'
-      ? 'Daily around ' + SETTINGS.DAILY_CHECK_HOUR + ':00'
-      : SETTINGS.REPORT_WEEKDAY + ' around ' + SETTINGS.REPORT_HOUR + ':00');
+  [['runScheduledChecks', 'Checks every hour, after each standup'], ['closeWeek', 'Saves last week to History every Monday morning']].forEach(([fn, what]) => {
+    add(handlers.indexOf(fn) === -1 ? 'FAIL' : 'PASS', 'Schedule: ' + fn, handlers.indexOf(fn) === -1 ? 'Not scheduled. Run Standup > Install / reset.' : what);
   });
-  const extra = handlers.filter(h => h !== 'runDailyCheck' && h !== 'sendWeeklyReport');
-  if (extra.length) add('WARN', 'Schedule: old triggers', 'Found ' + extra.join(', ') + ' (probably the old script). Run Install / reset to remove them.');
+  const extra = handlers.filter(h => h !== 'runScheduledChecks' && h !== 'closeWeek');
+  if (extra.length) add('WARN', 'Schedule: old triggers', 'Found ' + extra.join(', ') + '. Run Install / reset to remove them.');
 
   finishCheck_(out);
 }
 
 function finishCheck_(rows) {
   const ss = SpreadsheetApp.getActive();
-  let sh = ss.getSheetByName(TAB.CHECK) || ss.insertSheet(TAB.CHECK);
+  const sh = ss.getSheetByName(TAB.CHECK) || ss.insertSheet(TAB.CHECK);
   sh.clear();
   sh.getRange(1, 1).setValue('Setup check, ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm')).setFontWeight('bold');
   sh.getRange(2, 1, 1, 3).setValues([['Result', 'Item', 'Detail']]).setFontWeight('bold');
   sh.getRange(3, 1, rows.length, 3).setNumberFormat('@').setValues(rows);
-  const colors = { PASS: '#d9f2d9', FAIL: '#fbd5d5', WARN: '#fff0c2', INFO: '#ffffff' };
-  sh.getRange(3, 1, rows.length, 1).setBackgrounds(rows.map(r => [colors[r[0]] || '#ffffff']));
+  const colors = { PASS: GREEN, FAIL: RED, WARN: YELLOW, INFO: WHITE };
+  sh.getRange(3, 1, rows.length, 1).setBackgrounds(rows.map(r => [colors[r[0]] || WHITE]));
   sh.setColumnWidth(1, 70); sh.setColumnWidth(2, 260); sh.setColumnWidth(3, 700);
   sh.getRange(3, 3, rows.length, 1).setWrap(true);
   sh.activate();
@@ -228,32 +226,57 @@ function finishCheck_(rows) {
   ss.toast(fails ? fails + ' problem(s) found. See the Setup Check tab.' : 'All good.', 'Standup setup check', 10);
 }
 
-/* ---------------------------------------------------------- daily check */
+/* --------------------------------------------------------------- checks */
 
-function runDailyCheck() {
+/**
+ * Runs every hour. For each cluster, once its standup started CHECK_AFTER_MINUTES ago,
+ * it checks attendance once for the day. Changing a time in the Clusters tab just works.
+ */
+function runScheduledChecks() {
   const date = today_();
-  runForDate_(date);
-  if (SETTINGS.SLACK_DAILY && slackUrl_()) postDailySlack_(date);
+  if (!isWorkDay_(date)) return;
+  const props = PropertiesService.getScriptProperties();
+  const now = new Date();
+  const errors = [];
+  let changed = false;
+
+  clusters_().forEach(c => {
+    const doneKey = 'done_' + date + '_' + norm_(c.name);
+    if (props.getProperty(doneKey) || !c.code || !c.time) return;
+    if (now < new Date(standupStart_(date, c.time).getTime() + SETTINGS.CHECK_AFTER_MINUTES * 60000)) return;
+    try { checkClusterDate_(c, date); props.setProperty(doneKey, '1'); changed = true; }
+    catch (e) { errors.push(c.name + ': ' + e.message); }
+  });
+
+  if (changed) refreshThisWeek_();
+  if (errors.length && !props.getProperty('err_' + date)) {
+    props.setProperty('err_' + date, '1'); // at most one alert email per day
+    MailApp.sendEmail(SETTINGS.ADMIN_EMAIL || Session.getEffectiveUser().getEmail(), 'Standup tracker error',
+      'Attendance check failed on ' + date + ':\n\n' + errors.join('\n\n') +
+      '\n\nOpen the sheet and run Standup > Check setup.\n' + SpreadsheetApp.getActive().getUrl());
+  }
 }
 
-/** Slack: who didn't join today, one short message per cluster. Skips days with no standup. */
-function postDailySlack_(dateStr) {
-  const log = readLog_().filter(r => r.date === dateStr);
-  Object.keys(CLUSTERS).forEach(c => {
-    const rows = log.filter(r => r.cluster === norm_(c));
-    if (!rows.length || rows.some(r => r.status === 'No meeting')) return;
-    const tracked = rows.filter(r => ['Present', 'Late', 'Absent', 'Excused'].indexOf(r.status) !== -1);
-    const missed = tracked.filter(r => r.status === 'Absent').map(r => r.name).sort();
-    const day = prettyDate_(dateStr, 'EEE d MMM');
-    postSlack_(slackUrl_(), missed.length
-      ? '*' + c + ' standup, ' + day + '*\n:x: Didn\'t join (' + missed.length + ' of ' + tracked.length + '):\n' + missed.map(n => '• ' + n).join('\n')
-      : '*' + c + ' standup, ' + day + '*\n:white_check_mark: Everyone joined.');
+/** Menu: check today right away for every cluster whose standup has started. */
+function checkTodayNow() {
+  const date = today_();
+  const now = new Date();
+  const done = [], skipped = [];
+  clusters_().forEach(c => {
+    if (!c.code || !c.time) return skipped.push(c.name + ' (fix its link/time)');
+    if (now < standupStart_(date, c.time)) return skipped.push(c.name + ' (starts at ' + c.time + ')');
+    checkClusterDate_(c, date);
+    done.push(c.name);
   });
+  refreshThisWeek_();
+  SpreadsheetApp.getActive().toast((done.length ? 'Checked: ' + done.join(', ') + '. ' : '') +
+    (skipped.length ? 'Skipped: ' + skipped.join(', ') : ''), 'Standup', 10);
 }
 
 function recheckLast7Days() {
-  for (let i = 7; i >= 0; i--) runForDate_(shiftDate_(today_(), -i), true);
-  SpreadsheetApp.getActive().toast('Last 7 days re-checked. See the Log tab.', 'Standup', 8);
+  for (let i = 7; i >= 0; i--) runForDate_(shiftDate_(today_(), -i));
+  refreshThisWeek_();
+  SpreadsheetApp.getActive().toast('Last 7 days re-checked. See the Log and This Week tabs.', 'Standup', 8);
 }
 
 function recheckDatePrompt() {
@@ -263,55 +286,50 @@ function recheckDatePrompt() {
   const d = r.getResponseText().trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return ui.alert('Please use the format yyyy-mm-dd, e.g. 2026-12-03');
   runForDate_(d);
+  refreshThisWeek_();
   SpreadsheetApp.getActive().toast(d + ' re-checked. See the Log tab.', 'Standup', 8);
 }
 
-function runForDate_(dateStr, quiet) {
+/** Checks every active cluster for one date. Errors are collected and shown together. */
+function runForDate_(dateStr) {
+  if (!isWorkDay_(dateStr)) return;
   const errors = [];
-  Object.keys(CLUSTERS).forEach(c => {
-    try { checkClusterDate_(c, dateStr); } catch (e) { errors.push(c + ': ' + e.message); }
+  clusters_().forEach(c => {
+    if (!c.code || !c.time) return errors.push(c.name + ': fix its Meet link / time in the Clusters tab');
+    try { checkClusterDate_(c, dateStr); } catch (e) { errors.push(c.name + ': ' + e.message); }
   });
-  if (!errors.length) return;
-  const msg = 'Standup attendance check failed for ' + dateStr + ':\n\n' + errors.join('\n\n') +
-    '\n\nOpen the sheet and run Standup > Check setup.\n' + SpreadsheetApp.getActive().getUrl();
-  if (!quiet) MailApp.sendEmail(SETTINGS.ADMIN_EMAIL || Session.getEffectiveUser().getEmail(), 'Standup tracker error', msg);
-  throw new Error(msg);
+  if (errors.length) throw new Error('Check failed for ' + dateStr + ':\n' + errors.join('\n'));
 }
 
-function checkClusterDate_(cluster, dateStr) {
-  const cfg = CLUSTERS[cluster];
+function checkClusterDate_(c, dateStr) {
   const tz = Session.getScriptTimeZone();
-  const off = Utilities.formatDate(new Date(dateStr + 'T12:00:00Z'), tz, 'XXX');
-  const weekday = Number(Utilities.formatDate(new Date(dateStr + 'T12:00:00' + off), tz, 'u'));
-  if (SETTINGS.WORK_DAYS.indexOf(weekday) === -1) return;
-
+  const off = tzOffset_(dateStr);
   const dayStart = new Date(dateStr + 'T00:00:00' + off);
   const dayEnd = new Date(dayStart.getTime() + 86400000);
-  const standupStart = new Date(dateStr + 'T' + pad_(cfg.STANDUP_TIME) + ':00' + off);
+  const standupStart = standupStart_(dateStr, c.time);
   const lateAfter = new Date(standupStart.getTime() + SETTINGS.LATE_GRACE_MINUTES * 60000);
 
-  const people = roster_().filter(p => p.cluster === norm_(cluster));
-  if (!people.some(p => p.active)) throw new Error('No active people in Roster for cluster ' + cluster);
+  const people = roster_().filter(p => p.cluster === norm_(c.name));
+  if (!people.some(p => p.active)) throw new Error('No active people in Roster for cluster ' + c.name);
 
   const records = meetList_('conferenceRecords', {
-    filter: 'space.meeting_code = "' + cfg.MEETING_CODE + '"' +
+    filter: 'space.meeting_code = "' + c.code + '"' +
       ' AND start_time >= "' + dayStart.toISOString() + '"' +
       ' AND start_time < "' + dayEnd.toISOString() + '"',
   }, 'conferenceRecords');
 
-  const rows = [];
   if (!records.length) {
-    rows.push([dateStr, cluster, '(everyone)', 'No meeting', '', '', '', 'No standup found on this link today']);
-    return writeLog_(dateStr, cluster, rows);
+    return writeLog_(dateStr, c.name, [[dateStr, c.name, '(everyone)', 'No meeting', '', '', '', 'No standup found on this link']]);
   }
 
   const att = attendeesFromRecords_(records);
   const onLeave = leaveFor_(dateStr);
   const known = {};
+  const rows = [];
 
   people.forEach(p => {
     p.aliases.forEach(a => { known[a] = true; });
-    if (!p.active) return; // inactive = known name, not tracked (e.g. the organizer)
+    if (!p.active) return; // inactive = recognised but not tracked (e.g. the organizer)
 
     const hits = p.aliases.map(a => att[a]).filter(Boolean);
     const earliest = hits.length ? new Date(Math.min.apply(null, hits.map(h => h.earliest.getTime()))) : null;
@@ -324,18 +342,18 @@ function checkClusterDate_(cluster, dateStr) {
     else if (earliest > lateAfter) status = 'Late';
     else status = 'Present';
 
-    rows.push([dateStr, cluster, p.name, status,
+    rows.push([dateStr, c.name, p.name, status,
       earliest ? Utilities.formatDate(earliest, tz, 'HH:mm') : '',
       status === 'Late' ? Math.round((earliest - standupStart) / 60000) : '',
       earliest ? minutes : '', note]);
   });
 
   Object.keys(att).filter(k => !known[k]).forEach(k => {
-    rows.push([dateStr, cluster, att[k].name, 'Unmatched', Utilities.formatDate(att[k].earliest, tz, 'HH:mm'), '',
+    rows.push([dateStr, c.name, att[k].name, 'Unmatched', Utilities.formatDate(att[k].earliest, tz, 'HH:mm'), '',
       att[k].minutes, 'Not on Roster. If this is a team member, add this name to their "Meet display name(s)".']);
   });
 
-  writeLog_(dateStr, cluster, rows);
+  writeLog_(dateStr, c.name, rows);
 }
 
 /** Attendees across one or more calls, keyed by normalized display name. */
@@ -358,131 +376,101 @@ function attendeesFromRecords_(records) {
   return out;
 }
 
-/* -------------------------------------------------------- weekly report */
+/* ------------------------------------------------- This Week and History */
 
-function sendWeeklyReport() {
-  const to = today_();
-  const from = shiftDate_(to, -6);
+/** Per cluster: who missed / was late between two dates, most missed first. */
+function summarize_(from, to) {
   const log = readLog_().filter(r => r.date >= from && r.date <= to);
-  const parts = Object.keys(CLUSTERS).map(c => reportCluster_(c, log.filter(r => r.cluster === norm_(c)), from, to));
-
-  if (SETTINGS.SLACK_WEEKLY && slackUrl_()) {
-    const blocks = parts.map(p => {
-      if (!p.held) return '*' + p.cluster + '*: no standups this week.';
-      // Most days missed first, then A to Z. One person per line.
-      const missed = p.list.filter(s => s.Absent)
-        .sort((a, b) => b.Absent - a.Absent || a.name.localeCompare(b.name))
-        .map(s => '• ' + s.name + ': ' + s.Absent + ' of ' + p.held);
-      return '*' + p.cluster + '* (' + p.held + ' standup' + (p.held === 1 ? '' : 's') + ')\n' +
-        (missed.length ? missed.length + ' of ' + p.list.length + ' people missed:\n' + missed.join('\n') : 'Everyone attended :white_check_mark:');
-    });
-    const days = log.filter(r => r.status !== 'No meeting').map(r => r.date).sort();
-    const first = days.length ? days[0] : from, last = days.length ? days[days.length - 1] : to;
-    postSlack_(slackUrl_(), ':calendar: *Weekly standup attendance, ' + prettyDate_(first, 'd MMM') + (last !== first ? ' to ' + prettyDate_(last, 'd MMM') : '') + '*\n' +
-      blocks.join('\n\n'));
-  }
-}
-
-function reportCluster_(cluster, log, from, to) {
-  const cfg = CLUSTERS[cluster];
-  const days = {};
-  const stats = {};
+  const byCluster = {};
   log.forEach(r => {
-    if (r.status === 'No meeting' || r.status === 'Unmatched') return;
-    days[r.date] = true;
-    const s = stats[r.name] || (stats[r.name] = { name: r.name, Present: 0, Late: 0, Absent: 0, Excused: 0, missed: [] });
-    if (s[r.status] !== undefined) s[r.status]++;
-    if (r.status === 'Absent') s.missed.push(r.date.slice(5));
+    if (r.status === 'Unmatched') return;
+    const c = byCluster[r.cluster] || (byCluster[r.cluster] = { cluster: r.clusterRaw, days: {}, people: {} });
+    if (r.status === 'No meeting') return;
+    c.days[r.date] = true;
+    const p = c.people[r.name] || (c.people[r.name] = { name: r.name, missed: 0, late: 0, dates: [] });
+    if (r.status === 'Absent') { p.missed++; p.dates.push(r.date); }
+    if (r.status === 'Late') p.late++;
   });
-  const held = Object.keys(days).length;
-  const list = Object.keys(stats).map(k => stats[k]).map(s => {
-    const expected = held - s.Excused;
-    s.pct = expected > 0 ? Math.round(100 * (s.Present + s.Late) / expected) : 100;
-    return s;
-  }).sort((a, b) => b.Absent - a.Absent || b.Late - a.Late || a.name.localeCompare(b.name));
-  const flagged = list.filter(s => s.Absent >= SETTINGS.FLAG_ABSENCES_PER_WEEK);
-  const header = ['Name', 'Present', 'Late', 'Absent', 'Excused', 'Attendance %', 'Absent on'];
-  const title = cluster + ' standup attendance, ' + from + ' to ' + to;
+  return Object.keys(byCluster).sort().map(k => {
+    const c = byCluster[k];
+    const people = Object.keys(c.people).map(n => c.people[n])
+      .sort((a, b) => b.missed - a.missed || b.late - a.late || a.name.localeCompare(b.name));
+    return { cluster: c.cluster, held: Object.keys(c.days).length, people: people };
+  });
+}
 
-  // Sheet tab per cluster
+function refreshThisWeekMenu() {
+  refreshThisWeek_();
+  SpreadsheetApp.getActive().getSheetByName(TAB.WEEK).activate();
+}
+
+/** Rewrites the This Week tab: Monday to today, every cluster, most missed first. */
+function refreshThisWeek_() {
   const ss = SpreadsheetApp.getActive();
-  const tabName = 'Report - ' + cluster;
-  const sh = ss.getSheetByName(tabName) || ss.insertSheet(tabName);
+  const sh = ss.getSheetByName(TAB.WEEK) || ss.insertSheet(TAB.WEEK);
+  const to = today_();
+  const from = mondayOf_(to);
+  const summary = summarize_(from, to);
+
+  if (sh.getFilter()) sh.getFilter().remove();
   sh.clear();
-  sh.getRange(1, 1).setValue(title + ' (' + held + ' standups held)').setFontWeight('bold');
-  sh.getRange(3, 1, 1, header.length).setValues([header]).setFontWeight('bold');
-  if (list.length) {
-    sh.getRange(4, 1, list.length, header.length).setValues(list.map(s =>
-      [s.name, s.Present, s.Late, s.Absent, s.Excused, s.pct, s.missed.join(', ')]));
-    sh.getRange(4, 1, list.length, header.length).setBackgrounds(list.map(s =>
-      header.map(() => s.Absent >= SETTINGS.FLAG_ABSENCES_PER_WEEK ? '#fbd5d5' : '#ffffff')));
+  sh.getRange(1, 1).setValue('This week: ' + prettyDate_(from, 'EEE d MMM') + ' to ' + prettyDate_(to, 'EEE d MMM') +
+    '   (updated ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'd MMM, HH:mm') + ')').setFontWeight('bold');
+  sh.getRange(2, 1).setValue('Most missed at the top of each cluster. Red = missed ' + SETTINGS.FLAG_ABSENCES_PER_WEEK +
+    '+ standups, yellow = missed 1 or was late. Daily detail is in the Log tab.').setFontColor('#666666');
+  sh.getRange(4, 1, 1, WEEK_HEADER.length).setValues([WEEK_HEADER]).setFontWeight('bold');
+  sh.setFrozenRows(4);
+
+  const rows = [], colors = [];
+  summary.forEach(c => c.people.forEach(p => {
+    rows.push([c.cluster, p.name, p.missed, p.late, c.held, p.dates.map(d => prettyDate_(d, 'EEE d')).join(', ')]);
+    const color = p.missed >= SETTINGS.FLAG_ABSENCES_PER_WEEK ? RED : (p.missed || p.late) ? YELLOW : WHITE;
+    colors.push(WEEK_HEADER.map(() => color));
+  }));
+  if (rows.length) {
+    sh.getRange(5, 1, rows.length, WEEK_HEADER.length).setValues(rows).setBackgrounds(colors);
+    sh.getRange(4, 1, rows.length + 1, WEEK_HEADER.length).createFilter(); // filter by cluster from the header
+  } else {
+    sh.getRange(5, 1).setValue('No standups checked yet this week.');
   }
-
-  // Email
-  const td = 'style="border:1px solid #ddd;padding:6px 10px"';
-  const html =
-    '<p><b>' + title + '</b><br>Standups held: <b>' + held + '</b></p>' +
-    (flagged.length
-      ? '<p><b>Needs follow-up (' + SETTINGS.FLAG_ABSENCES_PER_WEEK + '+ absences):</b> ' + flagged.map(s => s.name).join(', ') + '</p>'
-      : '<p>Nobody reached the absence threshold this week.</p>') +
-    '<table style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:13px">' +
-    '<tr>' + header.map(h => '<th ' + td + '>' + h + '</th>').join('') + '</tr>' +
-    list.map(s => '<tr' + (s.Absent >= SETTINGS.FLAG_ABSENCES_PER_WEEK ? ' style="background:#fbd5d5"' : '') + '>' +
-      [s.name, s.Present, s.Late, s.Absent, s.Excused, s.pct + '%', s.missed.join(', ')]
-        .map(v => '<td ' + td + '>' + v + '</td>').join('') + '</tr>').join('') +
-    '</table><p><a href="' + ss.getUrl() + '">Open the attendance sheet</a></p>';
-
-  if (cfg.REPORT_RECIPIENTS && cfg.REPORT_RECIPIENTS.length) {
-    MailApp.sendEmail({
-      to: cfg.REPORT_RECIPIENTS.join(','),
-      subject: title + (flagged.length ? ' (' + flagged.length + ' flagged)' : ''),
-      htmlBody: html,
-    });
-  }
-
-  return { cluster: cluster, held: held, list: list };
+  sh.setColumnWidth(1, 120); sh.setColumnWidth(2, 200); sh.setColumnWidth(6, 260);
 }
 
-function postSlack_(url, text) {
-  const res = UrlFetchApp.fetch(url, {
-    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-    payload: JSON.stringify({ text: text }),
-  });
-  if (res.getResponseCode() !== 200) {
-    throw new Error('Slack rejected the message (' + res.getResponseCode() + ': ' + res.getContentText() +
-      '). Save a new webhook with Standup > Set Slack webhook….');
-  }
-}
+/** Runs every Monday morning: saves last week's summary to History, then starts a fresh This Week. */
+function closeWeek() {
+  const lastMonday = shiftDate_(mondayOf_(today_()), -7);
+  saveWeekToHistory_(lastMonday);
+  refreshThisWeek_();
 
-/** The webhook is saved in the script's settings (not in the code), so pasting new code never loses it. */
-function slackUrl_() {
-  const saved = PropertiesService.getScriptProperties().getProperty('SLACK_WEBHOOK_URL');
-  if (saved) return saved;
-  const legacy = Object.keys(CLUSTERS).map(c => CLUSTERS[c].SLACK_WEBHOOK_URL).filter(Boolean)[0];
-  return legacy || '';
-}
-
-function setSlackWebhookPrompt() {
-  const ui = SpreadsheetApp.getUi();
-  const r = ui.prompt('Slack webhook', 'Paste the webhook link (starts with https://hooks.slack.com/services/).\nLeave empty to turn Slack off.', ui.ButtonSet.OK_CANCEL);
-  if (r.getSelectedButton() !== ui.Button.OK) return;
-  const url = r.getResponseText().trim();
+  // Housekeeping: forget "already checked" markers older than two weeks.
   const props = PropertiesService.getScriptProperties();
-  if (!url) { props.deleteProperty('SLACK_WEBHOOK_URL'); return ui.alert('Slack turned off.'); }
-  if (!/^https:\/\/hooks\.slack\.com\//.test(url)) return ui.alert('That does not look like a Slack webhook. It should start with https://hooks.slack.com/services/');
-  props.setProperty('SLACK_WEBHOOK_URL', url);
-  ui.alert('Saved. Now use Standup > Send test Slack message.');
+  const cutoff = shiftDate_(today_(), -14);
+  Object.keys(props.getProperties()).forEach(k => {
+    const m = k.match(/^(done|err)_(\d{4}-\d{2}-\d{2})/);
+    if (m && m[2] < cutoff) props.deleteProperty(k);
+  });
 }
 
-function testSlack() {
-  const url = slackUrl_();
-  if (!url) return SpreadsheetApp.getActive().toast('No webhook saved. Use Standup > Set Slack webhook… first.', 'Slack', 8);
-  postSlack_(url, ':wave: Standup tracker test. Daily and weekly attendance posts will arrive here.');
-  SpreadsheetApp.getActive().toast('Test message sent.', 'Slack', 5);
-}
+function saveWeekToHistory_(monday) {
+  const sh = SpreadsheetApp.getActive().getSheetByName(TAB.HISTORY);
+  const summary = summarize_(monday, shiftDate_(monday, 6));
+  const n = HEADERS.History.length;
 
-function prettyDate_(dateStr, fmt) {
-  return Utilities.formatDate(new Date(dateStr + 'T12:00:00Z'), 'UTC', fmt);
+  // Replace that week if it was saved before, keep everything else.
+  const keep = sh.getLastRow() > 1
+    ? sh.getRange(2, 1, sh.getLastRow() - 1, n).getValues().map(r => { r[0] = dateCell_(r[0]); return r; }).filter(r => r[0] !== monday)
+    : [];
+  const fresh = [];
+  summary.forEach(c => c.people.filter(p => p.missed || p.late).forEach(p => {
+    fresh.push([monday, c.cluster, p.name, p.missed, p.late, c.held, p.dates.map(d => prettyDate_(d, 'EEE d')).join(', ')]);
+  }));
+  const all = fresh.concat(keep); // newest week on top
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, n).clearContent().setBackground(WHITE);
+  if (all.length) {
+    sh.getRange(2, 1, all.length, 1).setNumberFormat('@');
+    sh.getRange(2, 1, all.length, n).setValues(all)
+      .setBackgrounds(all.map(r => HEADERS.History.map(() => r[3] >= SETTINGS.FLAG_ABSENCES_PER_WEEK ? RED : WHITE)));
+  }
 }
 
 /* ------------------------------------------------------------- Meet API */
@@ -515,17 +503,14 @@ function explainMeetError_(code, text) {
   const proj = (t.match(/project[s]?[ /](\d{6,})/) || [])[1];
   if (/SERVICE_DISABLED|has not been used in project|is disabled/i.test(t)) {
     return 'The Google Meet REST API is OFF in the Cloud project this script uses' + (proj ? ' (project number ' + proj + ')' : '') +
-      '. Either enable it in that project, or in Apps Script > Project Settings > Google Cloud Platform (GCP) Project, ' +
-      'switch to the project number where you enabled it. If that section says "Default", it is not linked yet.';
+      '. Enable it there, or in Apps Script > Project Settings > Google Cloud Platform (GCP) Project, switch to the project where you enabled it.';
   }
   if (/ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient authentication scopes/i.test(t)) {
-    return 'The script does not have Meet permission. Replace appsscript.json with the one provided, ' +
-      'then run Install / reset again and approve the new permission.';
+    return 'The script does not have Meet permission. Replace appsscript.json with the one provided, then run Install / reset and approve.';
   }
-  if (code === 401) return 'Sign-in expired. Run Install / reset from the menu and approve the permissions again.';
-  if (code === 403) return 'Google refused access (403). This account cannot read this meeting. ' +
-    'The script must be installed by the meeting organizer. Raw error: ' + t.slice(0, 300);
-  if (code === 400) return 'Google rejected the request (400). Check the meeting code. Raw error: ' + t.slice(0, 300);
+  if (code === 401) return 'Sign-in expired. Run Standup > Install / reset and approve the permissions again.';
+  if (code === 403) return 'Google refused access (403). The script must be installed by the meeting organizer. Raw error: ' + t.slice(0, 300);
+  if (code === 400) return 'Google rejected the request (400). Check the Meet link in the Clusters tab. Raw error: ' + t.slice(0, 300);
   return 'Meet API error ' + code + ': ' + t.slice(0, 300);
 }
 
@@ -537,7 +522,7 @@ function roster_() {
   return sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS.Roster.length).getValues()
     .filter(r => String(r[0]).trim() || String(r[1]).trim())
     .map(r => {
-      const fromEmail = nameFromEmail_(r[1]);           // abhishek.arora@... -> Abhishek Arora
+      const fromEmail = nameFromEmail_(r[1]); // abhishek.arora@... -> Abhishek Arora
       const name = String(r[0]).trim() || fromEmail;
       const aliases = String(r[3] || '').split(',').map(norm_).filter(Boolean);
       aliases.push(norm_(name));
@@ -545,6 +530,7 @@ function roster_() {
       return {
         name: name,
         cluster: norm_(r[2]),
+        clusterRaw: String(r[2]).trim(),
         active: String(r[4]).trim().toUpperCase() !== 'N',
         aliases: aliases.filter((a, i) => aliases.indexOf(a) === i),
       };
@@ -565,7 +551,7 @@ function readLog_() {
   const sh = SpreadsheetApp.getActive().getSheetByName(TAB.LOG);
   if (!sh || sh.getLastRow() < 2) return [];
   return sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS.Log.length).getValues()
-    .map(r => ({ date: dateCell_(r[0]), cluster: norm_(r[1]), name: String(r[2]), status: String(r[3]), raw: r }));
+    .map(r => ({ date: dateCell_(r[0]), cluster: norm_(r[1]), clusterRaw: String(r[1]).trim(), name: String(r[2]), status: String(r[3]), raw: r }));
 }
 
 /** Replaces existing rows for this date + cluster, so re-running a day is safe. */
@@ -582,6 +568,18 @@ function writeLog_(dateStr, cluster, rows) {
   }
 }
 
+function tzOffset_(dateStr) { return Utilities.formatDate(new Date(dateStr + 'T12:00:00Z'), Session.getScriptTimeZone(), 'XXX'); }
+function standupStart_(dateStr, hhmm) { return new Date(dateStr + 'T' + hhmm + ':00' + tzOffset_(dateStr)); }
+function isWorkDay_(dateStr) {
+  const wd = new Date(dateStr + 'T12:00:00Z').getUTCDay() || 7;
+  return SETTINGS.WORK_DAYS.indexOf(wd) !== -1;
+}
+function mondayOf_(dateStr) { return shiftDate_(dateStr, 1 - (new Date(dateStr + 'T12:00:00Z').getUTCDay() || 7)); }
+function addMinutes_(hhmm, mins) {
+  const p = hhmm.split(':').map(Number);
+  const t = (p[0] * 60 + p[1] + mins) % 1440;
+  return ('0' + Math.floor(t / 60)).slice(-2) + ':' + ('0' + (t % 60)).slice(-2);
+}
 function dateCell_(v) {
   return v instanceof Date ? Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd') : String(v).trim();
 }
@@ -591,7 +589,7 @@ function shiftDate_(dateStr, days) {
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
-function pad_(hhmm) { const p = String(hhmm).split(':'); return ('0' + p[0]).slice(-2) + ':' + p[1]; }
+function prettyDate_(dateStr, fmt) { return Utilities.formatDate(new Date(dateStr + 'T12:00:00Z'), 'UTC', fmt); }
 function nameFromEmail_(email) {
   const local = String(email || '').trim().split('@')[0];
   if (!local) return '';
