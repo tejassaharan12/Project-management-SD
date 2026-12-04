@@ -1,132 +1,308 @@
 /**
- * Standup attendance tracker for Google Meet.
+ * Standup attendance tracker for Google Meet, cluster by cluster.
  *
- * Daily: pulls who joined the standup (Google Meet REST API), compares it to the
- * Roster tab, and logs Present / Late / Absent / Excused per person.
- * Weekly: emails a summary (and optionally posts to Slack) of who missed calls.
+ * Every weekday: checks who joined each cluster's standup and logs
+ * Present / Late / Absent / Excused per person (Log tab).
+ * Every week: emails each cluster's report to that cluster's recipients.
  *
- * Must be installed by the Google account that OWNS the standup meeting
- * (the calendar event organizer). See README.md for setup.
+ * Use the "Standup" menu in the sheet. Start with "Check setup".
+ * The script must be installed by the Google account that ORGANIZES the standups.
  */
 
-const CONFIG = {
-  MEETING_CODE: 'abc-defg-hij',        // from the Meet link: meet.google.com/abc-defg-hij
-  STANDUP_TIME: '10:00',               // 24h, in the script time zone (appsscript.json)
-  LATE_GRACE_MINUTES: 5,               // joined after STANDUP_TIME + this = Late
-  MIN_MINUTES_PRESENT: 3,              // in the call less than this = counted Absent
-  DAILY_CHECK_HOUR: 12,                // hour the daily check runs (after the standup ends)
-  WORK_DAYS: [1, 2, 3, 4, 5],          // 1 = Mon ... 7 = Sun
-  REPORT_DAY: ScriptApp.WeekDay.FRIDAY,
-  REPORT_HOUR: 18,
-  REPORT_RECIPIENTS: ['manager@yourcompany.com'],
-  SLACK_WEBHOOK_URL: '',               // optional Slack incoming webhook
-  FLAG_ABSENCES_PER_WEEK: 2,           // highlight people with this many absences or more
+/* ===================== EDIT THIS PART ===================== */
+
+const CLUSTERS = {
+  Mcnroe: {
+    MEETING_CODE: 'abc-defg-hij',                 // from the Meet link: meet.google.com/abc-defg-hij
+    STANDUP_TIME: '10:00',                        // 24h, in the time zone set in appsscript.json
+    REPORT_RECIPIENTS: ['manager@yourcompany.com'],
+    SLACK_WEBHOOK_URL: '',                        // optional
+  },
+  // When the pilot works, add the next cluster here, e.g.
+  // ClusterB: { MEETING_CODE: 'xxx-xxxx-xxx', STANDUP_TIME: '10:30', REPORT_RECIPIENTS: ['...'], SLACK_WEBHOOK_URL: '' },
 };
 
-const TAB = { ROSTER: 'Roster', LEAVE: 'Leave', LOG: 'Log', REPORT: 'Weekly Report' };
-const LOG_HEADER = ['Date', 'Name', 'Status', 'Joined at', 'Minutes late', 'Minutes in call', 'Note'];
+const SETTINGS = {
+  LATE_GRACE_MINUTES: 5,       // joined later than start + this = Late
+  MIN_MINUTES_PRESENT: 3,      // stayed less than this = Absent
+  DAILY_CHECK_HOUR: 12,        // when the daily check runs (after every standup has ended)
+  WORK_DAYS: [1, 2, 3, 4, 5],  // 1 = Mon ... 7 = Sun
+  REPORT_WEEKDAY: 'FRIDAY',
+  REPORT_HOUR: 18,
+  FLAG_ABSENCES_PER_WEEK: 2,   // highlight people with this many absences or more
+  ADMIN_EMAIL: '',             // gets an email if a daily check fails. Blank = the script owner
+};
+
+/* ================ NO NEED TO EDIT BELOW HERE ================ */
+
+const TAB = { ROSTER: 'Roster', LEAVE: 'Leave', LOG: 'Log', CHECK: 'Setup Check' };
+const HEADERS = {
+  Roster: ['Name', 'Email', 'Cluster', 'Meet display name(s), comma separated', 'Active (Y/N)'],
+  Leave: ['Date (yyyy-mm-dd)', 'Name', 'Reason'],
+  Log: ['Date', 'Cluster', 'Name', 'Status', 'Joined at', 'Minutes late', 'Minutes in call', 'Note'],
+};
+const PLACEHOLDER_CODE = 'abc-defg-hij';
+const PLACEHOLDER_EMAIL = 'manager@yourcompany.com';
+
+/* ----------------------------------------------------------------- menu */
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('Standup')
+    .addItem('Check setup', 'checkSetup')
+    .addSeparator()
+    .addItem("Run today's check now", 'runDailyCheck')
+    .addItem('Re-check a past date…', 'recheckDatePrompt')
+    .addItem('Re-check last 7 days', 'recheckLast7Days')
+    .addItem('Send weekly report now', 'sendWeeklyReport')
+    .addSeparator()
+    .addItem('Install / reset (tabs + schedule)', 'setup')
+    .addToUi();
+}
 
 /* ---------------------------------------------------------------- setup */
 
+/** Creates the tabs and the daily + weekly schedule. Safe to run again. */
 function setup() {
   const ss = SpreadsheetApp.getActive();
-  ensureTab_(ss, TAB.ROSTER, ['Name', 'Email', 'Meet display name(s), comma separated', 'Active (Y/N)']);
-  ensureTab_(ss, TAB.LEAVE, ['Date (yyyy-mm-dd)', 'Name', 'Reason']);
-  ensureTab_(ss, TAB.LOG, LOG_HEADER);
-  ensureTab_(ss, TAB.REPORT, ['Run sendWeeklyReport() to fill this tab']);
+  Object.keys(HEADERS).forEach(name => {
+    let sh = ss.getSheetByName(name);
+    if (!sh) sh = ss.insertSheet(name);
+    if (sh.getLastRow() === 0) {
+      sh.appendRow(HEADERS[name]);
+      sh.getRange(1, 1, 1, HEADERS[name].length).setFontWeight('bold');
+      sh.setFrozenRows(1);
+    }
+  });
 
+  // Removes every old trigger in this project, including any from an earlier script.
   ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('runDailyCheck').timeBased().everyDays(1).atHour(CONFIG.DAILY_CHECK_HOUR).create();
-  ScriptApp.newTrigger('sendWeeklyReport').timeBased().onWeekDay(CONFIG.REPORT_DAY).atHour(CONFIG.REPORT_HOUR).create();
+  ScriptApp.newTrigger('runDailyCheck').timeBased().everyDays(1).atHour(SETTINGS.DAILY_CHECK_HOUR).create();
+  ScriptApp.newTrigger('sendWeeklyReport').timeBased()
+    .onWeekDay(ScriptApp.WeekDay[SETTINGS.REPORT_WEEKDAY]).atHour(SETTINGS.REPORT_HOUR).create();
+
+  ss.toast('Tabs and schedule are ready. Next: fill in Roster, then Standup > Check setup.', 'Standup', 10);
 }
 
-function ensureTab_(ss, name, header) {
-  let sh = ss.getSheetByName(name);
-  if (!sh) sh = ss.insertSheet(name);
-  if (sh.getLastRow() === 0) {
-    sh.appendRow(header);
-    sh.getRange(1, 1, 1, header.length).setFontWeight('bold');
-    sh.setFrozenRows(1);
+/* ---------------------------------------------------------- setup check */
+
+/** Tests every connection and writes PASS / FAIL / WARN lines to the "Setup Check" tab. */
+function checkSetup() {
+  const out = [];
+  const add = (status, item, detail) => { out.push([status, item, detail || '']); console.log(status + ' | ' + item + ' | ' + (detail || '')); };
+  const ss = SpreadsheetApp.getActive();
+
+  add('INFO', 'Running as', Session.getEffectiveUser().getEmail() + ' (must be the organizer of each standup meeting)');
+  add('INFO', 'Time zone', Session.getScriptTimeZone() + ' (change it in appsscript.json if wrong)');
+
+  // 1. Tabs
+  Object.keys(HEADERS).forEach(name => {
+    const sh = ss.getSheetByName(name);
+    if (!sh) return add('FAIL', 'Tab "' + name + '"', 'Missing. Run Standup > Install / reset.');
+    const got = sh.getRange(1, 1, 1, HEADERS[name].length).getValues()[0].map(v => norm_(v));
+    const want = HEADERS[name].map(norm_);
+    if (got.join('|') !== want.join('|')) {
+      return add('FAIL', 'Tab "' + name + '"', 'Columns do not match (likely left over from the old script). ' +
+        'Rename or delete this tab, run Install / reset, and copy your data back. Expected: ' + HEADERS[name].join(' | '));
+    }
+    add('PASS', 'Tab "' + name + '"', 'Columns OK');
+  });
+
+  // 2. Meet API connection
+  const probe = meetFetch_('conferenceRecords', { pageSize: 1 });
+  if (probe.code === 200) add('PASS', 'Google Meet API', 'Connected. Cloud project is linked and the API is on.');
+  else {
+    add('FAIL', 'Google Meet API', explainMeetError_(probe.code, probe.text));
+    return finishCheck_(out);
   }
-  return sh;
+
+  // 3. Each cluster
+  let roster = [];
+  try { roster = roster_(); } catch (e) { add('FAIL', 'Roster', e.message); }
+
+  Object.keys(CLUSTERS).forEach(c => {
+    const cfg = CLUSTERS[c];
+    const label = 'Cluster "' + c + '"';
+
+    if (!/^[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(cfg.MEETING_CODE) || cfg.MEETING_CODE === PLACEHOLDER_CODE) {
+      add('FAIL', label + ': meeting code', '"' + cfg.MEETING_CODE + '" is not a real Meet code. Copy the xxx-xxxx-xxx part of the standup link.');
+    } else add('PASS', label + ': meeting code', cfg.MEETING_CODE);
+
+    if (!/^\d{1,2}:\d{2}$/.test(cfg.STANDUP_TIME)) add('FAIL', label + ': standup time', 'Use HH:MM, e.g. 10:00');
+    else add('PASS', label + ': standup time', cfg.STANDUP_TIME);
+
+    const badMail = (cfg.REPORT_RECIPIENTS || []).filter(e => e === PLACEHOLDER_EMAIL || !/^\S+@\S+\.\S+$/.test(e));
+    if (!cfg.REPORT_RECIPIENTS || !cfg.REPORT_RECIPIENTS.length || badMail.length) {
+      add('FAIL', label + ': report recipients', 'Set real email addresses in REPORT_RECIPIENTS.');
+    } else add('PASS', label + ': report recipients', cfg.REPORT_RECIPIENTS.join(', '));
+
+    const people = roster.filter(p => p.cluster === norm_(c));
+    const active = people.filter(p => p.active);
+    if (!active.length) add('FAIL', label + ': roster', 'Nobody in Roster with Cluster = "' + c + '" and Active = Y.');
+    else add('PASS', label + ': roster', active.length + ' active people: ' + active.map(p => p.name).join(', '));
+
+    // Can we actually see this meeting's attendance?
+    if (cfg.MEETING_CODE === PLACEHOLDER_CODE) return;
+    const since = new Date(Date.now() - 14 * 86400000);
+    let records;
+    try {
+      records = meetList_('conferenceRecords', {
+        filter: 'space.meeting_code = "' + cfg.MEETING_CODE + '" AND start_time >= "' + since.toISOString() + '"',
+      }, 'conferenceRecords');
+    } catch (e) { return add('FAIL', label + ': meeting history', e.message); }
+
+    if (!records.length) {
+      return add('WARN', label + ': meeting history', 'No calls on this link in the last 14 days are visible to ' +
+        Session.getEffectiveUser().getEmail() + '. Either the code is wrong, nobody has joined it yet, ' +
+        'or this account is not the organizer. Attendance can only be read by the organizer.');
+    }
+    records.sort((a, b) => new Date(b.startTime) - new Date(a.startTime));
+    add('PASS', label + ': meeting history', records.length + ' call(s) in the last 14 days. Latest: ' +
+      Utilities.formatDate(new Date(records[0].startTime), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
+
+    // Dry run on the latest call: who would match the roster, who would not.
+    const att = attendeesFromRecords_([records[0]]);
+    const known = {};
+    people.forEach(p => p.aliases.forEach(a => { known[a] = p; }));
+    const matched = active.filter(p => p.aliases.some(a => att[a])).map(p => p.name);
+    const missing = active.filter(p => !p.aliases.some(a => att[a])).map(p => p.name);
+    const unknown = Object.keys(att).filter(k => !known[k]).map(k => att[k].name);
+    add('INFO', label + ': latest call, matched', matched.join(', ') || '(none)');
+    add('INFO', label + ': latest call, not seen', missing.join(', ') || '(none)');
+    add(unknown.length ? 'WARN' : 'PASS', label + ': latest call, unknown names',
+      unknown.length ? unknown.join(', ') + '. If any of these is a team member, add the name to their "Meet display name(s)" column.' : 'Every participant matched the roster.');
+  });
+
+  // 4. Schedule
+  const handlers = ScriptApp.getProjectTriggers().map(t => t.getHandlerFunction());
+  ['runDailyCheck', 'sendWeeklyReport'].forEach(fn => {
+    if (handlers.indexOf(fn) === -1) add('FAIL', 'Schedule: ' + fn, 'Not scheduled. Run Standup > Install / reset.');
+    else add('PASS', 'Schedule: ' + fn, fn === 'runDailyCheck'
+      ? 'Daily around ' + SETTINGS.DAILY_CHECK_HOUR + ':00'
+      : SETTINGS.REPORT_WEEKDAY + ' around ' + SETTINGS.REPORT_HOUR + ':00');
+  });
+  const extra = handlers.filter(h => h !== 'runDailyCheck' && h !== 'sendWeeklyReport');
+  if (extra.length) add('WARN', 'Schedule: old triggers', 'Found ' + extra.join(', ') + ' (probably the old script). Run Install / reset to remove them.');
+
+  finishCheck_(out);
+}
+
+function finishCheck_(rows) {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName(TAB.CHECK) || ss.insertSheet(TAB.CHECK);
+  sh.clear();
+  sh.getRange(1, 1).setValue('Setup check, ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm')).setFontWeight('bold');
+  sh.getRange(2, 1, 1, 3).setValues([['Result', 'Item', 'Detail']]).setFontWeight('bold');
+  sh.getRange(3, 1, rows.length, 3).setValues(rows);
+  const colors = { PASS: '#d9f2d9', FAIL: '#fbd5d5', WARN: '#fff0c2', INFO: '#ffffff' };
+  sh.getRange(3, 1, rows.length, 1).setBackgrounds(rows.map(r => [colors[r[0]] || '#ffffff']));
+  sh.setColumnWidth(1, 70); sh.setColumnWidth(2, 260); sh.setColumnWidth(3, 700);
+  sh.getRange(3, 3, rows.length, 1).setWrap(true);
+  sh.activate();
+  const fails = rows.filter(r => r[0] === 'FAIL').length;
+  ss.toast(fails ? fails + ' problem(s) found. See the Setup Check tab.' : 'All good.', 'Standup setup check', 10);
 }
 
 /* ---------------------------------------------------------- daily check */
 
-function runDailyCheck() {
-  checkDate(today_());
+function runDailyCheck() { runForDate_(today_()); }
+
+function recheckLast7Days() {
+  for (let i = 7; i >= 0; i--) runForDate_(shiftDate_(today_(), -i), true);
+  SpreadsheetApp.getActive().toast('Last 7 days re-checked. See the Log tab.', 'Standup', 8);
 }
 
-/** Re-check the last N days (Meet keeps conference records for ~30 days). */
-function backfill(days) {
-  days = days || 7;
-  for (let i = days; i >= 0; i--) checkDate(shiftDate_(today_(), -i));
+function recheckDatePrompt() {
+  const ui = SpreadsheetApp.getUi();
+  const r = ui.prompt('Re-check a date', 'Date (yyyy-mm-dd). Meet keeps records for about 30 days.', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return;
+  const d = r.getResponseText().trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return ui.alert('Please use the format yyyy-mm-dd, e.g. 2026-12-03');
+  runForDate_(d);
+  SpreadsheetApp.getActive().toast(d + ' re-checked. See the Log tab.', 'Standup', 8);
 }
 
-function checkDate(dateStr) {
+function runForDate_(dateStr, quiet) {
+  const errors = [];
+  Object.keys(CLUSTERS).forEach(c => {
+    try { checkClusterDate_(c, dateStr); } catch (e) { errors.push(c + ': ' + e.message); }
+  });
+  if (!errors.length) return;
+  const msg = 'Standup attendance check failed for ' + dateStr + ':\n\n' + errors.join('\n\n') +
+    '\n\nOpen the sheet and run Standup > Check setup.\n' + SpreadsheetApp.getActive().getUrl();
+  if (!quiet) MailApp.sendEmail(SETTINGS.ADMIN_EMAIL || Session.getEffectiveUser().getEmail(), 'Standup tracker error', msg);
+  throw new Error(msg);
+}
+
+function checkClusterDate_(cluster, dateStr) {
+  const cfg = CLUSTERS[cluster];
   const tz = Session.getScriptTimeZone();
   const off = Utilities.formatDate(new Date(dateStr + 'T12:00:00Z'), tz, 'XXX');
   const weekday = Number(Utilities.formatDate(new Date(dateStr + 'T12:00:00' + off), tz, 'u'));
-  if (CONFIG.WORK_DAYS.indexOf(weekday) === -1) return;
+  if (SETTINGS.WORK_DAYS.indexOf(weekday) === -1) return;
 
   const dayStart = new Date(dateStr + 'T00:00:00' + off);
-  const dayEnd = new Date(dayStart.getTime() + 24 * 3600 * 1000);
-  const standupStart = new Date(dateStr + 'T' + CONFIG.STANDUP_TIME + ':00' + off);
+  const dayEnd = new Date(dayStart.getTime() + 86400000);
+  const standupStart = new Date(dateStr + 'T' + pad_(cfg.STANDUP_TIME) + ':00' + off);
+  const lateAfter = new Date(standupStart.getTime() + SETTINGS.LATE_GRACE_MINUTES * 60000);
 
-  const attendees = fetchAttendees_(dayStart, dayEnd); // normName -> {name, earliest, minutes}
+  const people = roster_().filter(p => p.cluster === norm_(cluster));
+  if (!people.some(p => p.active)) throw new Error('No active people in Roster for cluster ' + cluster);
+
+  const records = meetList_('conferenceRecords', {
+    filter: 'space.meeting_code = "' + cfg.MEETING_CODE + '"' +
+      ' AND start_time >= "' + dayStart.toISOString() + '"' +
+      ' AND start_time < "' + dayEnd.toISOString() + '"',
+  }, 'conferenceRecords');
+
   const rows = [];
-
-  if (attendees === null) {
-    rows.push([dateStr, '(everyone)', 'No meeting', '', '', '', 'No standup found for this day']);
-  } else {
-    const onLeave = leaveFor_(dateStr);
-    const matched = {};
-    roster_().forEach(p => {
-      const hit = p.aliases.map(a => attendees[a]).filter(Boolean);
-      p.aliases.forEach(a => { if (attendees[a]) matched[a] = true; });
-      const earliest = hit.length ? new Date(Math.min.apply(null, hit.map(h => h.earliest.getTime()))) : null;
-      const minutes = hit.reduce((s, h) => s + h.minutes, 0);
-
-      let status, note = '';
-      if (onLeave[norm_(p.name)]) { status = 'Excused'; note = onLeave[norm_(p.name)]; }
-      else if (!earliest) status = 'Absent';
-      else if (minutes < CONFIG.MIN_MINUTES_PRESENT) { status = 'Absent'; note = 'Dropped in for ' + minutes + ' min'; }
-      else if (earliest > new Date(standupStart.getTime() + CONFIG.LATE_GRACE_MINUTES * 60000)) status = 'Late';
-      else status = 'Present';
-
-      const late = earliest ? Math.max(0, Math.round((earliest - standupStart) / 60000)) : '';
-      rows.push([dateStr, p.name, status,
-        earliest ? Utilities.formatDate(earliest, tz, 'HH:mm') : '',
-        status === 'Late' ? late : '', earliest ? minutes : '', note]);
-    });
-
-    // Participants we could not map to anyone on the Roster: add their name as an alias.
-    Object.keys(attendees).filter(k => !matched[k]).forEach(k => {
-      rows.push([dateStr, attendees[k].name, 'Unmatched', Utilities.formatDate(attendees[k].earliest, tz, 'HH:mm'),
-        '', attendees[k].minutes, 'Not on Roster. Add this name as an alias if it is a team member.']);
-    });
+  if (!records.length) {
+    rows.push([dateStr, cluster, '(everyone)', 'No meeting', '', '', '', 'No standup found on this link today']);
+    return writeLog_(dateStr, cluster, rows);
   }
-  writeLog_(dateStr, rows);
+
+  const att = attendeesFromRecords_(records);
+  const onLeave = leaveFor_(dateStr);
+  const known = {};
+
+  people.forEach(p => {
+    p.aliases.forEach(a => { known[a] = true; });
+    if (!p.active) return; // inactive = known name, not tracked (e.g. the organizer)
+
+    const hits = p.aliases.map(a => att[a]).filter(Boolean);
+    const earliest = hits.length ? new Date(Math.min.apply(null, hits.map(h => h.earliest.getTime()))) : null;
+    const minutes = hits.reduce((s, h) => s + h.minutes, 0);
+
+    let status, note = '';
+    if (onLeave[norm_(p.name)]) { status = 'Excused'; note = onLeave[norm_(p.name)]; }
+    else if (!earliest) status = 'Absent';
+    else if (minutes < SETTINGS.MIN_MINUTES_PRESENT) { status = 'Absent'; note = 'Only stayed ' + minutes + ' min'; }
+    else if (earliest > lateAfter) status = 'Late';
+    else status = 'Present';
+
+    rows.push([dateStr, cluster, p.name, status,
+      earliest ? Utilities.formatDate(earliest, tz, 'HH:mm') : '',
+      status === 'Late' ? Math.round((earliest - standupStart) / 60000) : '',
+      earliest ? minutes : '', note]);
+  });
+
+  Object.keys(att).filter(k => !known[k]).forEach(k => {
+    rows.push([dateStr, cluster, att[k].name, 'Unmatched', Utilities.formatDate(att[k].earliest, tz, 'HH:mm'), '',
+      att[k].minutes, 'Not on Roster. If this is a team member, add this name to their "Meet display name(s)".']);
+  });
+
+  writeLog_(dateStr, cluster, rows);
 }
 
-/** Returns attendees keyed by normalized display name, or null if no meeting happened. */
-function fetchAttendees_(dayStart, dayEnd) {
-  const filter = 'space.meeting_code = "' + CONFIG.MEETING_CODE + '"' +
-    ' AND start_time >= "' + dayStart.toISOString() + '"' +
-    ' AND start_time < "' + dayEnd.toISOString() + '"';
-  const records = meetList_('conferenceRecords', { filter: filter }, 'conferenceRecords');
-  if (!records.length) return null;
-
+/** Attendees across one or more calls, keyed by normalized display name. */
+function attendeesFromRecords_(records) {
   const out = {};
   records.forEach(rec => {
     meetList_(rec.name + '/participants', { pageSize: 250 }, 'participants').forEach(p => {
       const who = p.signedinUser || p.anonymousUser || p.phoneUser || {};
       const name = who.displayName || '(unknown)';
       const sessions = meetList_(p.name + '/participantSessions', { pageSize: 250 }, 'participantSessions');
-      const minutes = sessions.reduce((s, x) => {
-        const end = x.endTime ? new Date(x.endTime) : new Date();
-        return s + (end - new Date(x.startTime)) / 60000;
-      }, 0);
+      const minutes = sessions.reduce((s, x) =>
+        s + ((x.endTime ? new Date(x.endTime) : new Date()) - new Date(x.startTime)) / 60000, 0);
       const key = norm_(name);
       const earliest = new Date(p.earliestStartTime);
       if (!out[key]) out[key] = { name: name, earliest: earliest, minutes: 0 };
@@ -137,114 +313,147 @@ function fetchAttendees_(dayStart, dayEnd) {
   return out;
 }
 
-function meetList_(path, params, key) {
-  const items = [];
-  let pageToken = '';
-  do {
-    const q = Object.assign({}, params, pageToken ? { pageToken: pageToken } : {});
-    const qs = Object.keys(q).map(k => k + '=' + encodeURIComponent(q[k])).join('&');
-    const res = UrlFetchApp.fetch('https://meet.googleapis.com/v2/' + path + '?' + qs, {
-      headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
-      muteHttpExceptions: true,
-    });
-    if (res.getResponseCode() !== 200) {
-      throw new Error('Meet API ' + res.getResponseCode() + ' on ' + path + ': ' + res.getContentText());
-    }
-    const body = JSON.parse(res.getContentText() || '{}');
-    (body[key] || []).forEach(x => items.push(x));
-    pageToken = body.nextPageToken || '';
-  } while (pageToken);
-  return items;
-}
-
 /* -------------------------------------------------------- weekly report */
 
 function sendWeeklyReport() {
   const to = today_();
   const from = shiftDate_(to, -6);
   const log = readLog_().filter(r => r.date >= from && r.date <= to);
+  Object.keys(CLUSTERS).forEach(c => reportCluster_(c, log.filter(r => r.cluster === norm_(c)), from, to));
+}
 
-  const meetingDays = {};
+function reportCluster_(cluster, log, from, to) {
+  const cfg = CLUSTERS[cluster];
+  const days = {};
   const stats = {};
   log.forEach(r => {
     if (r.status === 'No meeting' || r.status === 'Unmatched') return;
-    meetingDays[r.date] = true;
-    const s = stats[r.name] || (stats[r.name] = { name: r.name, Present: 0, Late: 0, Absent: 0, Excused: 0, absentDates: [] });
-    s[r.status]++;
-    if (r.status === 'Absent') s.absentDates.push(r.date.slice(5));
+    days[r.date] = true;
+    const s = stats[r.name] || (stats[r.name] = { name: r.name, Present: 0, Late: 0, Absent: 0, Excused: 0, missed: [] });
+    if (s[r.status] !== undefined) s[r.status]++;
+    if (r.status === 'Absent') s.missed.push(r.date.slice(5));
   });
-
-  const held = Object.keys(meetingDays).length;
+  const held = Object.keys(days).length;
   const list = Object.keys(stats).map(k => stats[k]).map(s => {
     const expected = held - s.Excused;
     s.pct = expected > 0 ? Math.round(100 * (s.Present + s.Late) / expected) : 100;
     return s;
   }).sort((a, b) => b.Absent - a.Absent || b.Late - a.Late || a.name.localeCompare(b.name));
-
-  // Sheet tab
-  const sh = SpreadsheetApp.getActive().getSheetByName(TAB.REPORT);
-  sh.clear();
+  const flagged = list.filter(s => s.Absent >= SETTINGS.FLAG_ABSENCES_PER_WEEK);
   const header = ['Name', 'Present', 'Late', 'Absent', 'Excused', 'Attendance %', 'Absent on'];
-  sh.getRange(1, 1).setValue('Standup attendance ' + from + ' to ' + to + ' (' + held + ' standups held)').setFontWeight('bold');
+  const title = cluster + ' standup attendance, ' + from + ' to ' + to;
+
+  // Sheet tab per cluster
+  const ss = SpreadsheetApp.getActive();
+  const tabName = 'Report - ' + cluster;
+  const sh = ss.getSheetByName(tabName) || ss.insertSheet(tabName);
+  sh.clear();
+  sh.getRange(1, 1).setValue(title + ' (' + held + ' standups held)').setFontWeight('bold');
   sh.getRange(3, 1, 1, header.length).setValues([header]).setFontWeight('bold');
   if (list.length) {
     sh.getRange(4, 1, list.length, header.length).setValues(list.map(s =>
-      [s.name, s.Present, s.Late, s.Absent, s.Excused, s.pct, s.absentDates.join(', ')]));
+      [s.name, s.Present, s.Late, s.Absent, s.Excused, s.pct, s.missed.join(', ')]));
+    sh.getRange(4, 1, list.length, header.length).setBackgrounds(list.map(s =>
+      header.map(() => s.Absent >= SETTINGS.FLAG_ABSENCES_PER_WEEK ? '#fbd5d5' : '#ffffff')));
   }
 
-  const flagged = list.filter(s => s.Absent >= CONFIG.FLAG_ABSENCES_PER_WEEK);
-
   // Email
-  const cell = 'style="border:1px solid #ddd;padding:6px 10px"';
+  const td = 'style="border:1px solid #ddd;padding:6px 10px"';
   const html =
-    '<p>Standup attendance, <b>' + from + ' to ' + to + '</b>. Standups held: <b>' + held + '</b>.</p>' +
+    '<p><b>' + title + '</b><br>Standups held: <b>' + held + '</b></p>' +
     (flagged.length
-      ? '<p><b>Needs follow-up (' + CONFIG.FLAG_ABSENCES_PER_WEEK + '+ absences):</b> ' + flagged.map(s => s.name).join(', ') + '</p>'
-      : '<p>Nobody hit the absence threshold this week.</p>') +
+      ? '<p><b>Needs follow-up (' + SETTINGS.FLAG_ABSENCES_PER_WEEK + '+ absences):</b> ' + flagged.map(s => s.name).join(', ') + '</p>'
+      : '<p>Nobody reached the absence threshold this week.</p>') +
     '<table style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:13px">' +
-    '<tr>' + header.map(h => '<th ' + cell + '>' + h + '</th>').join('') + '</tr>' +
-    list.map(s => '<tr' + (s.Absent >= CONFIG.FLAG_ABSENCES_PER_WEEK ? ' style="background:#fde2e2"' : '') + '>' +
-      [s.name, s.Present, s.Late, s.Absent, s.Excused, s.pct + '%', s.absentDates.join(', ')]
-        .map(v => '<td ' + cell + '>' + v + '</td>').join('') + '</tr>').join('') +
-    '</table><p><a href="' + SpreadsheetApp.getActive().getUrl() + '">Open the attendance sheet</a></p>';
+    '<tr>' + header.map(h => '<th ' + td + '>' + h + '</th>').join('') + '</tr>' +
+    list.map(s => '<tr' + (s.Absent >= SETTINGS.FLAG_ABSENCES_PER_WEEK ? ' style="background:#fbd5d5"' : '') + '>' +
+      [s.name, s.Present, s.Late, s.Absent, s.Excused, s.pct + '%', s.missed.join(', ')]
+        .map(v => '<td ' + td + '>' + v + '</td>').join('') + '</tr>').join('') +
+    '</table><p><a href="' + ss.getUrl() + '">Open the attendance sheet</a></p>';
 
   MailApp.sendEmail({
-    to: CONFIG.REPORT_RECIPIENTS.join(','),
-    subject: 'Standup attendance ' + from + ' to ' + to + (flagged.length ? ' (' + flagged.length + ' flagged)' : ''),
+    to: cfg.REPORT_RECIPIENTS.join(','),
+    subject: title + (flagged.length ? ' (' + flagged.length + ' flagged)' : ''),
     htmlBody: html,
   });
 
-  // Slack (optional)
-  if (CONFIG.SLACK_WEBHOOK_URL) {
-    const lines = list.filter(s => s.Absent > 0 || s.Late > 0)
-      .map(s => '• ' + s.name + ': ' + s.Absent + ' absent, ' + s.Late + ' late' +
-        (s.absentDates.length ? ' (missed ' + s.absentDates.join(', ') + ')' : ''));
-    UrlFetchApp.fetch(CONFIG.SLACK_WEBHOOK_URL, {
+  if (cfg.SLACK_WEBHOOK_URL) {
+    const lines = list.filter(s => s.Absent || s.Late).map(s => '• ' + s.name + ': ' + s.Absent + ' absent, ' + s.Late + ' late' +
+      (s.missed.length ? ' (missed ' + s.missed.join(', ') + ')' : ''));
+    UrlFetchApp.fetch(cfg.SLACK_WEBHOOK_URL, {
       method: 'post', contentType: 'application/json',
-      payload: JSON.stringify({ text: '*Standup attendance ' + from + ' to ' + to + '* (' + held + ' held)\n' +
-        (lines.length ? lines.join('\n') : 'Full attendance all week.') }),
+      payload: JSON.stringify({ text: '*' + title + '* (' + held + ' held)\n' + (lines.join('\n') || 'Full attendance all week.') }),
     });
   }
+}
+
+/* ------------------------------------------------------------- Meet API */
+
+function meetFetch_(path, params) {
+  const qs = Object.keys(params || {}).map(k => k + '=' + encodeURIComponent(params[k])).join('&');
+  const res = UrlFetchApp.fetch('https://meet.googleapis.com/v2/' + path + (qs ? '?' + qs : ''), {
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    muteHttpExceptions: true,
+  });
+  return { code: res.getResponseCode(), text: res.getContentText() };
+}
+
+function meetList_(path, params, key) {
+  const items = [];
+  let pageToken = '';
+  do {
+    const r = meetFetch_(path, Object.assign({}, params, pageToken ? { pageToken: pageToken } : {}));
+    if (r.code !== 200) throw new Error(explainMeetError_(r.code, r.text));
+    const body = JSON.parse(r.text || '{}');
+    (body[key] || []).forEach(x => items.push(x));
+    pageToken = body.nextPageToken || '';
+  } while (pageToken);
+  return items;
+}
+
+/** Turns a Meet API error into a plain instruction. */
+function explainMeetError_(code, text) {
+  const t = String(text);
+  const proj = (t.match(/project[s]?[ /](\d{6,})/) || [])[1];
+  if (/SERVICE_DISABLED|has not been used in project|is disabled/i.test(t)) {
+    return 'The Google Meet REST API is OFF in the Cloud project this script uses' + (proj ? ' (project number ' + proj + ')' : '') +
+      '. Either enable it in that project, or in Apps Script > Project Settings > Google Cloud Platform (GCP) Project, ' +
+      'switch to the project number where you enabled it. If that section says "Default", it is not linked yet.';
+  }
+  if (/ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient authentication scopes/i.test(t)) {
+    return 'The script does not have Meet permission. Replace appsscript.json with the one provided, ' +
+      'then run Install / reset again and approve the new permission.';
+  }
+  if (code === 401) return 'Sign-in expired. Run Install / reset from the menu and approve the permissions again.';
+  if (code === 403) return 'Google refused access (403). This account cannot read this meeting. ' +
+    'The script must be installed by the meeting organizer. Raw error: ' + t.slice(0, 300);
+  if (code === 400) return 'Google rejected the request (400). Check the meeting code. Raw error: ' + t.slice(0, 300);
+  return 'Meet API error ' + code + ': ' + t.slice(0, 300);
 }
 
 /* -------------------------------------------------------------- helpers */
 
 function roster_() {
   const sh = SpreadsheetApp.getActive().getSheetByName(TAB.ROSTER);
-  if (sh.getLastRow() < 2) throw new Error('Roster tab is empty. Add your team first.');
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues()
-    .filter(r => String(r[0]).trim() && String(r[3]).trim().toUpperCase() !== 'N')
+  if (!sh || sh.getLastRow() < 2) throw new Error('Roster tab is empty. Add your team first.');
+  return sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS.Roster.length).getValues()
+    .filter(r => String(r[0]).trim())
     .map(r => {
-      const aliases = String(r[2] || '').split(',').map(norm_).filter(Boolean);
+      const aliases = String(r[3] || '').split(',').map(norm_).filter(Boolean);
       aliases.push(norm_(r[0]));
-      return { name: String(r[0]).trim(), aliases: aliases.filter((a, i) => aliases.indexOf(a) === i) };
+      return {
+        name: String(r[0]).trim(),
+        cluster: norm_(r[2]),
+        active: String(r[4]).trim().toUpperCase() !== 'N',
+        aliases: aliases.filter((a, i) => aliases.indexOf(a) === i),
+      };
     });
 }
 
 function leaveFor_(dateStr) {
   const sh = SpreadsheetApp.getActive().getSheetByName(TAB.LEAVE);
   const out = {};
-  if (sh.getLastRow() < 2) return out;
+  if (!sh || sh.getLastRow() < 2) return out;
   sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues().forEach(r => {
     if (dateCell_(r[0]) === dateStr && r[1]) out[norm_(r[1])] = 'On leave' + (r[2] ? ': ' + r[2] : '');
   });
@@ -253,21 +462,22 @@ function leaveFor_(dateStr) {
 
 function readLog_() {
   const sh = SpreadsheetApp.getActive().getSheetByName(TAB.LOG);
-  if (sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, LOG_HEADER.length).getValues()
-    .map(r => ({ date: dateCell_(r[0]), name: String(r[1]), status: String(r[2]), raw: r }));
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS.Log.length).getValues()
+    .map(r => ({ date: dateCell_(r[0]), cluster: norm_(r[1]), name: String(r[2]), status: String(r[3]), raw: r }));
 }
 
-/** Replaces any existing rows for dateStr, so re-running a day is safe. */
-function writeLog_(dateStr, rows) {
+/** Replaces existing rows for this date + cluster, so re-running a day is safe. */
+function writeLog_(dateStr, cluster, rows) {
   const sh = SpreadsheetApp.getActive().getSheetByName(TAB.LOG);
-  const keep = readLog_().filter(r => r.date !== dateStr).map(r => { r.raw[0] = r.date; return r.raw; });
-  const all = keep.concat(rows).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, LOG_HEADER.length).clearContent();
+  const n = HEADERS.Log.length;
+  const keep = readLog_().filter(r => !(r.date === dateStr && r.cluster === norm_(cluster)))
+    .map(r => { r.raw[0] = r.date; return r.raw; });
+  const all = keep.concat(rows).sort((a, b) => String(a[0]).localeCompare(String(b[0])) || String(a[1]).localeCompare(String(b[1])));
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, n).clearContent();
   if (all.length) {
-    const range = sh.getRange(2, 1, all.length, LOG_HEADER.length);
-    sh.getRange(2, 1, all.length, 1).setNumberFormat('@'); // keep dates as plain yyyy-mm-dd text
-    range.setValues(all);
+    sh.getRange(2, 1, all.length, 1).setNumberFormat('@');
+    sh.getRange(2, 1, all.length, n).setValues(all);
   }
 }
 
@@ -280,4 +490,5 @@ function shiftDate_(dateStr, days) {
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
+function pad_(hhmm) { const p = String(hhmm).split(':'); return ('0' + p[0]).slice(-2) + ':' + p[1]; }
 function norm_(s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(); }
