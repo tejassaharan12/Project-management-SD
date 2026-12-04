@@ -15,11 +15,10 @@ const CLUSTERS = {
   Mcnroe: {
     MEETING_CODE: 'jha-iuhd-cmp',                 // from the Meet link: meet.google.com/abc-defg-hij
     STANDUP_TIME: '14:15',                        // 24h, in the time zone set in appsscript.json
-    REPORT_RECIPIENTS: ['tejas.saharan@storydigital.in'],  // set to [] to turn the email off
-    SLACK_WEBHOOK_URL: '',                        // paste the Slack webhook (https://hooks.slack.com/services/...)
+    REPORT_RECIPIENTS: ['tejas.saharan@storydigital.in'],  // weekly email. Set to [] to turn it off
   },
   // When the pilot works, add the next cluster here, e.g.
-  // ClusterB: { MEETING_CODE: 'xxx-xxxx-xxx', STANDUP_TIME: '10:30', REPORT_RECIPIENTS: ['...'], SLACK_WEBHOOK_URL: '' },
+  // ClusterB: { MEETING_CODE: 'xxx-xxxx-xxx', STANDUP_TIME: '10:30', REPORT_RECIPIENTS: ['...'] },
 };
 
 const SETTINGS = {
@@ -30,6 +29,8 @@ const SETTINGS = {
   REPORT_WEEKDAY: 'FRIDAY',
   REPORT_HOUR: 18,
   FLAG_ABSENCES_PER_WEEK: 2,   // highlight people with this many absences or more
+  SLACK_DAILY: true,           // post "who didn't join today" after each daily check
+  SLACK_WEEKLY: true,          // post the cluster-wise weekly summary on REPORT_WEEKDAY
   ADMIN_EMAIL: 'tejas.saharan@storydigital.in',// gets an email if a daily check fails. Blank = the script owner
 };
 
@@ -54,6 +55,7 @@ function onOpen() {
     .addItem('Re-check a past date…', 'recheckDatePrompt')
     .addItem('Re-check last 7 days', 'recheckLast7Days')
     .addItem('Send weekly report now', 'sendWeeklyReport')
+    .addItem('Set Slack webhook…', 'setSlackWebhookPrompt')
     .addItem('Send test Slack message', 'testSlack')
     .addSeparator()
     .addItem('Install / reset (tabs + schedule)', 'setup')
@@ -143,9 +145,6 @@ function checkSetup() {
     else if (mails.length) add('PASS', label + ': report email', mails.join(', '));
     else add('INFO', label + ': report email', 'Off (REPORT_RECIPIENTS is empty)');
 
-    if (!cfg.SLACK_WEBHOOK_URL) add(mails.length ? 'INFO' : 'FAIL', label + ': Slack', 'Off (no SLACK_WEBHOOK_URL)' + (mails.length ? '' : '. With email off too, the report goes nowhere.'));
-    else if (!/^https:\/\/hooks\.slack\.com\/(services|workflows|triggers)\//.test(cfg.SLACK_WEBHOOK_URL)) add('FAIL', label + ': Slack', 'SLACK_WEBHOOK_URL should start with https://hooks.slack.com/services/');
-    else add('PASS', label + ': Slack', 'Webhook set. Use Standup > Send test Slack message to confirm it posts.');
 
     const people = roster.filter(p => p.cluster === norm_(c));
     const active = people.filter(p => p.active);
@@ -194,7 +193,12 @@ function checkSetup() {
       unknown.length ? unknown.join(', ') + '. If any of these is a team member, add the name to their "Meet display name(s)" column.' : 'Every participant matched the roster.');
   });
 
-  // 4. Schedule
+  // 4. Slack
+  if (slackUrl_()) add('PASS', 'Slack', 'Webhook saved. Daily post: ' + (SETTINGS.SLACK_DAILY ? 'on' : 'off') +
+    ', weekly post: ' + (SETTINGS.SLACK_WEEKLY ? 'on' : 'off') + '. Use Send test Slack message to confirm.');
+  else add('WARN', 'Slack', 'No webhook saved. Use Standup > Set Slack webhook…');
+
+  // 5. Schedule
   const handlers = ScriptApp.getProjectTriggers().map(t => t.getHandlerFunction());
   ['runDailyCheck', 'sendWeeklyReport'].forEach(fn => {
     if (handlers.indexOf(fn) === -1) add('FAIL', 'Schedule: ' + fn, 'Not scheduled. Run Standup > Install / reset.');
@@ -226,7 +230,26 @@ function finishCheck_(rows) {
 
 /* ---------------------------------------------------------- daily check */
 
-function runDailyCheck() { runForDate_(today_()); }
+function runDailyCheck() {
+  const date = today_();
+  runForDate_(date);
+  if (SETTINGS.SLACK_DAILY && slackUrl_()) postDailySlack_(date);
+}
+
+/** Slack: who didn't join today, one short message per cluster. Skips days with no standup. */
+function postDailySlack_(dateStr) {
+  const log = readLog_().filter(r => r.date === dateStr);
+  Object.keys(CLUSTERS).forEach(c => {
+    const rows = log.filter(r => r.cluster === norm_(c));
+    if (!rows.length || rows.some(r => r.status === 'No meeting')) return;
+    const tracked = rows.filter(r => ['Present', 'Late', 'Absent', 'Excused'].indexOf(r.status) !== -1);
+    const missed = tracked.filter(r => r.status === 'Absent').map(r => r.name);
+    const day = prettyDate_(dateStr, 'EEE d MMM');
+    postSlack_(slackUrl_(), missed.length
+      ? '*' + c + ' standup, ' + day + '*\n:x: Didn\'t join (' + missed.length + ' of ' + tracked.length + '): ' + missed.join(', ')
+      : '*' + c + ' standup, ' + day + '*\n:white_check_mark: Everyone joined.');
+  });
+}
 
 function recheckLast7Days() {
   for (let i = 7; i >= 0; i--) runForDate_(shiftDate_(today_(), -i), true);
@@ -341,7 +364,20 @@ function sendWeeklyReport() {
   const to = today_();
   const from = shiftDate_(to, -6);
   const log = readLog_().filter(r => r.date >= from && r.date <= to);
-  Object.keys(CLUSTERS).forEach(c => reportCluster_(c, log.filter(r => r.cluster === norm_(c)), from, to));
+  const parts = Object.keys(CLUSTERS).map(c => reportCluster_(c, log.filter(r => r.cluster === norm_(c)), from, to));
+
+  if (SETTINGS.SLACK_WEEKLY && slackUrl_()) {
+    const blocks = parts.map(p => {
+      if (!p.held) return '*' + p.cluster + '*: no standups this week.';
+      const missed = p.list.filter(s => s.Absent).map(s => s.name + ' (' + s.Absent + ')');
+      return '*' + p.cluster + '* (' + p.held + ' standup' + (p.held === 1 ? '' : 's') + '): ' +
+        (missed.length ? missed.length + ' of ' + p.list.length + ' people missed\n' + missed.join(', ') : 'everyone attended :white_check_mark:');
+    });
+    const days = log.filter(r => r.status !== 'No meeting').map(r => r.date).sort();
+    const first = days.length ? days[0] : from, last = days.length ? days[days.length - 1] : to;
+    postSlack_(slackUrl_(), ':calendar: *Weekly standup attendance, ' + prettyDate_(first, 'd MMM') + (last !== first ? ' to ' + prettyDate_(last, 'd MMM') : '') + '*\n' +
+      '_(days missed in brackets)_\n\n' + blocks.join('\n\n'));
+  }
 }
 
 function reportCluster_(cluster, log, from, to) {
@@ -401,20 +437,7 @@ function reportCluster_(cluster, log, from, to) {
     });
   }
 
-  if (cfg.SLACK_WEBHOOK_URL) {
-    const issues = list.filter(s => s.Absent || s.Late).map(s => '• *' + s.name + '*: ' +
-      [s.Absent ? s.Absent + ' absent (' + s.missed.join(', ') + ')' : '', s.Late ? s.Late + ' late' : '']
-        .filter(Boolean).join(', '));
-    const perfect = list.filter(s => !s.Absent && !s.Late).length;
-    const text = [
-      ':clipboard: *' + title + '*  (' + held + ' standup' + (held === 1 ? '' : 's') + ' held)',
-      flagged.length ? ':red_circle: *Needs follow-up (' + SETTINGS.FLAG_ABSENCES_PER_WEEK + '+ absences):* ' + flagged.map(s => s.name).join(', ') : ':large_green_circle: Nobody reached the absence threshold this week.',
-      issues.length ? '\n*Absent / late this week*\n' + issues.join('\n') : '',
-      ':white_check_mark: Full attendance: ' + perfect + ' of ' + list.length,
-      '<' + ss.getUrl() + '|Open the attendance sheet>',
-    ].filter(Boolean).join('\n');
-    postSlack_(cfg.SLACK_WEBHOOK_URL, text);
-  }
+  return { cluster: cluster, held: held, list: list };
 }
 
 function postSlack_(url, text) {
@@ -424,20 +447,39 @@ function postSlack_(url, text) {
   });
   if (res.getResponseCode() !== 200) {
     throw new Error('Slack rejected the message (' + res.getResponseCode() + ': ' + res.getContentText() +
-      '). Check SLACK_WEBHOOK_URL, or create a new webhook if this one was removed.');
+      '). Save a new webhook with Standup > Set Slack webhook….');
   }
 }
 
-/** Menu: posts a short test message to each cluster's Slack webhook. */
+/** The webhook is saved in the script's settings (not in the code), so pasting new code never loses it. */
+function slackUrl_() {
+  const saved = PropertiesService.getScriptProperties().getProperty('SLACK_WEBHOOK_URL');
+  if (saved) return saved;
+  const legacy = Object.keys(CLUSTERS).map(c => CLUSTERS[c].SLACK_WEBHOOK_URL).filter(Boolean)[0];
+  return legacy || '';
+}
+
+function setSlackWebhookPrompt() {
+  const ui = SpreadsheetApp.getUi();
+  const r = ui.prompt('Slack webhook', 'Paste the webhook link (starts with https://hooks.slack.com/services/).\nLeave empty to turn Slack off.', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return;
+  const url = r.getResponseText().trim();
+  const props = PropertiesService.getScriptProperties();
+  if (!url) { props.deleteProperty('SLACK_WEBHOOK_URL'); return ui.alert('Slack turned off.'); }
+  if (!/^https:\/\/hooks\.slack\.com\//.test(url)) return ui.alert('That does not look like a Slack webhook. It should start with https://hooks.slack.com/services/');
+  props.setProperty('SLACK_WEBHOOK_URL', url);
+  ui.alert('Saved. Now use Standup > Send test Slack message.');
+}
+
 function testSlack() {
-  const done = [];
-  Object.keys(CLUSTERS).forEach(c => {
-    const url = CLUSTERS[c].SLACK_WEBHOOK_URL;
-    if (!url) return;
-    postSlack_(url, ':wave: Test from the ' + c + ' standup attendance tracker. Weekly reports will arrive here.');
-    done.push(c);
-  });
-  SpreadsheetApp.getActive().toast(done.length ? 'Test message sent for: ' + done.join(', ') : 'No SLACK_WEBHOOK_URL set in the script yet.', 'Slack', 8);
+  const url = slackUrl_();
+  if (!url) return SpreadsheetApp.getActive().toast('No webhook saved. Use Standup > Set Slack webhook… first.', 'Slack', 8);
+  postSlack_(url, ':wave: Standup tracker test. Daily and weekly attendance posts will arrive here.');
+  SpreadsheetApp.getActive().toast('Test message sent.', 'Slack', 5);
+}
+
+function prettyDate_(dateStr, fmt) {
+  return Utilities.formatDate(new Date(dateStr + 'T12:00:00Z'), 'UTC', fmt);
 }
 
 /* ------------------------------------------------------------- Meet API */
