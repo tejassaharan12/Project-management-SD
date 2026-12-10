@@ -90,74 +90,66 @@ def agg(items):
 
 wb = openpyxl.load_workbook(TEMPLATE)
 
-# --- Wild Stone Log (CODE) ---
+def per_video(d):
+    ok = d['status'] == 'ok'
+    views = d['views'] if ok and d['views'] else None
+    eng = ((d['likes'] or 0) + (d['comments'] or 0)) if ok else None
+    notes = []
+    if d['owner']:
+        notes.append(f"Posted by {d['owner']}" + (f" on {d['posted']}" if d['posted'] else ''))
+    if not ok:
+        notes.append('No data returned: post may be deleted, private or the link is wrong')
+    else:
+        if d['likes'] is None:
+            notes.append('Likes hidden; engagement is comments only')
+        if not d['views']:
+            notes.append('Static post: no views')
+    notes.append(f'Public counts as of {AS_OF}')
+    return views, (eng or None) if ok else None, '. '.join(notes) + '.'
+
+wb = openpyxl.load_workbook(TEMPLATE)
+
 ws = wb['Wild Stone Log']
 for r in range(3, 9):
     for col in 'ABCDEFGHIJLNO':
         ws[f'{col}{r}'].value = None
 row = 3
-for (sheet, camp, plat), items in groups.items():
-    if sheet != 'CODE':
+for d in detail:
+    if d['sheet'] != 'CODE':
         continue
-    vol, views, eng, note = agg(items)
+    views, eng, note = per_video(d)
     ws[f'A{row}'] = 2026
     ws[f'B{row}'] = 'CODE'
-    ws[f'C{row}'] = camp
-    ws[f'D{row}'] = activation(camp)
-    ws[f'F{row}'] = plat
-    ws[f'G{row}'] = items[0]['url'] if vol == 1 else f"{vol} links: see 'Link-level data' tab"
-    ws[f'H{row}'] = vol
+    ws[f'C{row}'] = d['campaign']
+    ws[f'D{row}'] = activation(d['campaign'])
+    ws[f'F{row}'] = d['platform']
+    ws[f'G{row}'] = d['url']
+    ws[f'H{row}'] = 1
     ws[f'J{row}'] = views
     ws[f'L{row}'] = eng
     ws[f'O{row}'] = note
     row += 1
 ws_rows = row - 3
 
-# --- Secret Temptation Log ---
 st = wb['Secret Temptation Log']
 for r in range(3, 9):
     for col in 'ABCDEFGHIKMN':
         st[f'{col}{r}'].value = None
 row = 3
-for (sheet, camp, plat), items in groups.items():
-    if sheet != 'ST':
+for d in detail:
+    if d['sheet'] != 'ST':
         continue
-    vol, views, eng, note = agg(items)
+    views, eng, note = per_video(d)
     st[f'A{row}'] = 2026
-    st[f'C{row}'] = camp
-    st[f'D{row}'] = activation(camp)
-    st[f'F{row}'] = plat
-    st[f'G{row}'] = vol
+    st[f'C{row}'] = d['campaign']
+    st[f'D{row}'] = activation(d['campaign'])
+    st[f'F{row}'] = d['platform']
+    st[f'G{row}'] = 1
     st[f'I{row}'] = views
     st[f'K{row}'] = eng
-    st[f'N{row}'] = note
+    st[f'N{row}'] = d['url'] + ' | ' + note
     row += 1
 st_rows = row - 3
 
-# --- Link-level data tab ---
-if 'Link-level data' in wb.sheetnames:
-    del wb['Link-level data']
-lk = wb.create_sheet('Link-level data')
-hdr = ['Brand', 'Campaign', 'Platform', 'Link', 'Posted by', 'Posted on', 'Type', 'Views', 'Likes', 'Comments', 'Engagement', 'ER %', 'Status']
-lk.append([f'Every link from the campaign sheet with its public numbers as of {AS_OF}. Shares are not public on Instagram or YouTube.'])
-lk.append(hdr)
-for c in lk[2]:
-    c.font = Font(bold=True)
-for d in detail:
-    e = (d['likes'] or 0) + (d['comments'] or 0) if d['status'] == 'ok' else None
-    er = (e / d['views']) if (e is not None and d['views']) else None
-    lk.append(['CODE' if d['sheet'] == 'CODE' else 'Secret Temptation', d['campaign'], d['platform'], d['url'], d['owner'], d['posted'], d['kind'],
-               d['views'], d['likes'], d['comments'], e, er, d['status']])
-for row_ in lk.iter_rows(min_row=3, min_col=12, max_col=12):
-    for c in row_:
-        c.number_format = '0.00%'
-for col, w in zip('ABCDEFGHIJKLM', [18, 34, 11, 48, 22, 12, 10, 12, 10, 10, 12, 8, 14]):
-    lk.column_dimensions[col].width = w
-
 wb.save(OUT)
-ok = sum(1 for d in detail if d['status'] == 'ok')
-print(f'rows: CODE {ws_rows}, ST {st_rows}; links ok {ok}/{len(detail)}')
-for (sheet, camp, plat), items in groups.items():
-    vol, views, eng, note = agg(items)
-    er = f'{eng / views:.2%}' if views and eng else '-'
-    print(f'{sheet:4} | {camp[:42]:42} | {plat:9} | vol {vol:3} | views {int(views or 0):>11,} | eng {int(eng or 0):>9,} | ER {er}')
+print(f'rows: CODE {ws_rows}, ST {st_rows}')
