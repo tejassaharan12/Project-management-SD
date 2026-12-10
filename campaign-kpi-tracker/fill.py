@@ -74,6 +74,18 @@ for r in urls:
             d['share_note'] = 'Share count not returned'
     else:
         d['share_note'] = 'YouTube does not show shares publicly'
+    sh, rp = d['shares'], d['reposts']
+    if sh is not None or rp is not None:
+        d['shares_total'] = (sh or 0) + (rp or 0)
+        if sh is not None and rp is not None:
+            d['share_break'] = f'Shares {int(sh):,} + reposts {int(rp):,}'
+        elif sh is None:
+            d['share_break'] = f'Reposts only ({int(rp):,}); share count hidden'
+        else:
+            d['share_break'] = f'Shares only ({int(sh):,}); no repost count'
+    else:
+        d['shares_total'] = None
+        d['share_break'] = None
     detail.append(d)
 
 def activation(camp):
@@ -130,7 +142,9 @@ def per_video(d):
             notes.append('Likes hidden; engagement is comments only')
         if not d['views']:
             notes.append('Static post: no views')
-        if d['share_note']:
+        if d['share_break']:
+            notes.append(d['share_break'])
+        elif d['share_note']:
             notes.append(d['share_note'])
     notes.append(f'Public counts as of {AS_OF}')
     return views, (eng or None) if ok else None, '. '.join(notes) + '.'
@@ -155,8 +169,7 @@ for d in detail:
     ws[f'H{row}'] = 1
     ws[f'J{row}'] = views
     ws[f'L{row}'] = eng
-    ws[f'N{row}'] = d['shares']
-    ws[f'P{row}'] = d['reposts']
+    ws[f'N{row}'] = d['shares_total']
     ws[f'O{row}'] = note
     row += 1
 ws_rows = row - 3
@@ -177,19 +190,10 @@ for d in detail:
     st[f'G{row}'] = 1
     st[f'I{row}'] = views
     st[f'K{row}'] = eng
-    st[f'M{row}'] = d['shares']
-    st[f'O{row}'] = d['reposts']
+    st[f'M{row}'] = d['shares_total']
     st[f'N{row}'] = d['url'] + ' | ' + note
     row += 1
 st_rows = row - 3
 
-from copy import copy
-for sh, hc, ref in [(ws, 'P', 'N'), (st, 'O', 'M')]:
-    sh[f'{hc}2'] = 'Reposts'
-    sh[f'{hc}2'].font = copy(sh[f'{ref}2'].font)
-    sh[f'{hc}2'].fill = copy(sh[f'{ref}2'].fill)
-    sh[f'{hc}2'].alignment = copy(sh[f'{ref}2'].alignment)
-    sh[f'{hc}2'].border = copy(sh[f'{ref}2'].border)
-    sh.column_dimensions[hc].width = 11
 wb.save(OUT)
 print(f'rows: CODE {ws_rows}, ST {st_rows}')
