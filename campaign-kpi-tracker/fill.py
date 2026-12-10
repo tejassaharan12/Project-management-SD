@@ -17,6 +17,11 @@ for x in json.load(open(f'{K}/data/yt_videos.json')):
     if x.get('id'):
         yt[x['id']] = x
 
+det = {}
+for x in json.load(open(f'{K}/data/ig_details.json')):
+    if x.get('code'):
+        det[x['code']] = x
+
 def num(v):
     try:
         v = float(v)
@@ -48,6 +53,25 @@ for r in urls:
             d['posted'] = (x.get('date') or '')[:10]
             d['kind'] = 'Video'
             d['status'] = 'ok'
+    d['shares'] = None
+    d['share_note'] = None
+    if r['platform'] == 'Instagram':
+        x2 = det.get(r['code'])
+        if x2:
+            if d['status'] != 'ok':
+                d['views'] = num(x2.get('play_count')) or num(x2.get('view_count'))
+                d['comments'] = num(x2.get('comment_count'))
+                d['owner'] = (x2.get('user') or {}).get('username')
+                d['status'] = 'ok'
+            if d['likes'] is None and not x2.get('like_and_view_counts_disabled'):
+                d['likes'] = num(x2.get('like_count'))
+            d['shares'] = num(x2.get('share_count'))
+            if d['shares'] is None:
+                d['share_note'] = 'Creator has turned off the share count' if x2.get('share_count_disabled') else 'Share count not available'
+        else:
+            d['share_note'] = 'Share count not returned'
+    else:
+        d['share_note'] = 'YouTube does not show shares publicly'
     detail.append(d)
 
 def activation(camp):
@@ -104,6 +128,8 @@ def per_video(d):
             notes.append('Likes hidden; engagement is comments only')
         if not d['views']:
             notes.append('Static post: no views')
+        if d['share_note']:
+            notes.append(d['share_note'])
     notes.append(f'Public counts as of {AS_OF}')
     return views, (eng or None) if ok else None, '. '.join(notes) + '.'
 
@@ -127,6 +153,7 @@ for d in detail:
     ws[f'H{row}'] = 1
     ws[f'J{row}'] = views
     ws[f'L{row}'] = eng
+    ws[f'N{row}'] = d['shares']
     ws[f'O{row}'] = note
     row += 1
 ws_rows = row - 3
@@ -147,6 +174,7 @@ for d in detail:
     st[f'G{row}'] = 1
     st[f'I{row}'] = views
     st[f'K{row}'] = eng
+    st[f'M{row}'] = d['shares']
     st[f'N{row}'] = d['url'] + ' | ' + note
     row += 1
 st_rows = row - 3
