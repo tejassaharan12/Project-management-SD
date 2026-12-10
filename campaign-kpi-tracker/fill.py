@@ -54,6 +54,7 @@ for r in urls:
             d['kind'] = 'Video'
             d['status'] = 'ok'
     d['shares'] = None
+    d['reposts'] = None
     d['share_note'] = None
     if r['platform'] == 'Instagram':
         x2 = det.get(r['code'])
@@ -66,6 +67,7 @@ for r in urls:
             if d['likes'] is None and not x2.get('like_and_view_counts_disabled'):
                 d['likes'] = num(x2.get('like_count'))
             d['shares'] = num(x2.get('share_count'))
+            d['reposts'] = num(x2.get('repost_count'))
             if d['shares'] is None:
                 d['share_note'] = 'Creator has turned off the share count' if x2.get('share_count_disabled') else 'Share count not available'
         else:
@@ -154,6 +156,7 @@ for d in detail:
     ws[f'J{row}'] = views
     ws[f'L{row}'] = eng
     ws[f'N{row}'] = d['shares']
+    ws[f'P{row}'] = d['reposts']
     ws[f'O{row}'] = note
     row += 1
 ws_rows = row - 3
@@ -175,9 +178,18 @@ for d in detail:
     st[f'I{row}'] = views
     st[f'K{row}'] = eng
     st[f'M{row}'] = d['shares']
+    st[f'O{row}'] = d['reposts']
     st[f'N{row}'] = d['url'] + ' | ' + note
     row += 1
 st_rows = row - 3
 
+from copy import copy
+for sh, hc, ref in [(ws, 'P', 'N'), (st, 'O', 'M')]:
+    sh[f'{hc}2'] = 'Reposts'
+    sh[f'{hc}2'].font = copy(sh[f'{ref}2'].font)
+    sh[f'{hc}2'].fill = copy(sh[f'{ref}2'].fill)
+    sh[f'{hc}2'].alignment = copy(sh[f'{ref}2'].alignment)
+    sh[f'{hc}2'].border = copy(sh[f'{ref}2'].border)
+    sh.column_dimensions[hc].width = 11
 wb.save(OUT)
 print(f'rows: CODE {ws_rows}, ST {st_rows}')
