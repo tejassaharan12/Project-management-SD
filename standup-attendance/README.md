@@ -8,7 +8,7 @@ Checks who joined each cluster's Google Meet standup. The results go into one ta
 |---|---|
 | **Clusters** | One row per cluster: name, Meet link, standup time (24-hour, for example `10:30`), Active Y/N. Edit this tab to change a time or add a cluster. |
 | **Roster** | One row per person: name (optional, worked out from the email), email, cluster, Meet name if it's different, Active Y/N. |
-| **Attendance** | Filled in automatically. One row per person per week: **Week** (for example `7-11 Dec`), **Cluster**, **Name**, **Days missed**, **Standups held**. Newest week on top, most missed first. Rows with 2+ missed days are red. Use the filter on the header row to show a single cluster or week. |
+| **Attendance** | Filled in automatically. A grid with one row per person and one column per week (newest on the left, for example `7-11 Dec`). Each cell is the number of days missed that week; 2+ is red. Each cluster has a heading row showing how many standups were held. |
 
 There's also a hidden **Log** tab that holds the raw daily results. You don't need to open it.
 

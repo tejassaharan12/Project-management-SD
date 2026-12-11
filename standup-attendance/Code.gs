@@ -4,7 +4,7 @@
  * Tabs you use:
  *   Clusters    each cluster's Meet link and standup time (edit here to change a time or add a cluster)
  *   Roster      who belongs to which cluster
- *   Attendance  one row per person per week: Week | Cluster | Name | Days missed | Standups held
+ *   Attendance  one row per person, one column per week (newest first): days missed that week
  * Hidden tab:
  *   Log         raw daily results the Attendance tab is built from (no need to open it)
  *
@@ -15,7 +15,7 @@ const SETTINGS = {
   MIN_MINUTES_PRESENT: 3,      // in the call less than this = missed
   CHECK_AFTER_MINUTES: 60,     // attendance is checked this long after each standup starts
   WORK_DAYS: [1, 2, 3, 4, 5],  // 1 = Mon ... 7 = Sun
-  FLAG_MISSED_PER_WEEK: 2,     // rows with this many missed days or more are shaded red
+  TRACK_FROM: '2026-12-07',    // ignore anything before this date (test calls)
   ADMIN_EMAIL: 'tejas.saharan@storydigital.in', // only gets an email if a check fails
 };
 
@@ -25,7 +25,6 @@ const TAB = { CLUSTERS: 'Clusters', ROSTER: 'Roster', ATTENDANCE: 'Attendance', 
 const HEADERS = {
   Clusters: ['Cluster', 'Meet link or code', 'Standup time (24h, e.g. 10:30)', 'Active (Y/N)'],
   Roster: ['Name', 'Email', 'Cluster', 'Meet display name(s), comma separated', 'Active (Y/N)'],
-  Attendance: ['Week', 'Cluster', 'Name', 'Days missed', 'Standups held'],
   Log: ['Date', 'Cluster', 'Name', 'Status', 'Joined at', 'Minutes late', 'Minutes in call', 'Note'],
 };
 const STARTER_CLUSTERS = [['Mcnroe', 'jha-iuhd-cmp', '14:15', 'Y']];
@@ -47,6 +46,7 @@ function onOpen() {
 
 function setup() {
   const ss = SpreadsheetApp.getActive();
+  if (!ss.getSheetByName(TAB.ATTENDANCE)) ss.insertSheet(TAB.ATTENDANCE);
   Object.keys(HEADERS).forEach(name => {
     const sh = ss.getSheetByName(name) || ss.insertSheet(name);
     if (sh.getLastRow() === 0) {
@@ -245,6 +245,7 @@ function checkClusterDate_(c, dateStr) {
   }
 
   const att = attendeesFromRecords_(records);
+  matchFirstNames_(people, att);
   const known = {};
   const rows = [];
   people.forEach(p => {
@@ -287,40 +288,93 @@ function attendeesFromRecords_(records) {
 
 /* ------------------------------------------------------ Attendance tab */
 
-/** Rebuilds Attendance from the hidden Log: newest week first, then cluster, then most missed. */
+/**
+ * Attendance tab as a grid: one row per person, one column per week (newest on the left).
+ * Each cell = days missed that week. Each cluster has a heading row showing standups held per week.
+ */
 function rebuildAttendance_() {
   const ss = SpreadsheetApp.getActive();
   const sh = ss.getSheetByName(TAB.ATTENDANCE) || ss.insertSheet(TAB.ATTENDANCE);
-  const weeks = {};
+
+  const held = {};   // cluster -> monday -> {date: true}
+  const missed = {}; // cluster -> name -> monday -> count
+  const label = {};  // cluster key -> display name
   readLog_().forEach(r => {
-    if (r.status !== 'Present' && r.status !== 'Absent') return;
-    const monday = mondayOf_(r.date);
-    const key = monday + '|' + r.cluster + '|' + norm_(r.name);
-    const w = weeks[key] || (weeks[key] = { monday: monday, cluster: r.clusterRaw, name: r.name, missed: 0, days: {} });
-    w.days[r.date] = true;
-    if (r.status === 'Absent') w.missed++;
-  });
-  // Standups held = days that cluster's standup actually happened that week.
-  const held = {};
-  Object.keys(weeks).forEach(k => {
-    const w = weeks[k], hk = w.monday + '|' + norm_(w.cluster);
-    held[hk] = held[hk] || {};
-    Object.keys(w.days).forEach(d => { held[hk][d] = true; });
+    if (r.date < SETTINGS.TRACK_FROM || (r.status !== 'Present' && r.status !== 'Absent')) return;
+    const m = mondayOf_(r.date);
+    label[r.cluster] = r.clusterRaw;
+    ((held[r.cluster] = held[r.cluster] || {})[m] = held[r.cluster][m] || {})[r.date] = true;
+    const person = ((missed[r.cluster] = missed[r.cluster] || {})[r.name] = missed[r.cluster][r.name] || {});
+    person[m] = (person[m] || 0) + (r.status === 'Absent' ? 1 : 0);
   });
 
-  const rows = Object.keys(weeks).map(k => weeks[k])
-    .sort((a, b) => b.monday.localeCompare(a.monday) || a.cluster.localeCompare(b.cluster) ||
-      b.missed - a.missed || a.name.localeCompare(b.name))
-    .map(w => [weekLabel_(w.monday), w.cluster, w.name, w.missed, Object.keys(held[w.monday + '|' + norm_(w.cluster)]).length]);
+  const weeks = {};
+  Object.keys(held).forEach(c => Object.keys(held[c]).forEach(m => { weeks[m] = true; }));
+  const cols = Object.keys(weeks).sort().reverse(); // newest first
 
   if (sh.getFilter()) sh.getFilter().remove();
-  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS.Attendance.length).clearContent().setBackground(null);
-  if (!rows.length) return;
-  sh.getRange(2, 1, rows.length, 1).setNumberFormat('@');
-  sh.getRange(2, 1, rows.length, rows[0].length).setValues(rows)
-    .setBackgrounds(rows.map(r => r.map(() => r[3] >= SETTINGS.FLAG_MISSED_PER_WEEK ? '#fbd5d5' : null)));
-  sh.getRange(1, 1, rows.length + 1, rows[0].length).createFilter();
-  sh.autoResizeColumns(1, rows[0].length);
+  sh.clear();
+  sh.setFrozenRows(0); sh.setFrozenColumns(0);
+
+  if (!cols.length) {
+    sh.getRange(1, 1).setValue('No standups recorded yet. Numbers appear about an hour after the next standup.');
+    return;
+  }
+
+  const width = cols.length + 1;
+  const values = [], bg = [], fg = [], bold = [];
+  const push = (row, b, f, w) => { values.push(row); bg.push(b); fg.push(f); bold.push(w); };
+  const fill = v => new Array(width).fill(v);
+
+  push(['Days missed per week'].concat(cols.map(() => '')), fill(null), fill('#000000'), fill('bold'));
+  push(['Red = missed 2+ days. Cluster rows show how many standups were held.'].concat(cols.map(() => '')), fill(null), fill('#888888'), fill('normal'));
+  push(['Name'].concat(cols.map(weekLabel_)), fill('#e8eaed'), fill('#000000'), fill('bold'));
+
+  const clusterOrder = clusters_().map(c => norm_(c.name)).filter(k => held[k])
+    .concat(Object.keys(held).filter(k => !clusters_().some(c => norm_(c.name) === k)).sort());
+
+  clusterOrder.forEach((c, i) => {
+    if (i > 0) push(fill(''), fill(null), fill('#000000'), fill('normal'));
+    push([label[c]].concat(cols.map(m => held[c][m] ? 'of ' + Object.keys(held[c][m]).length : '')),
+      fill('#f1f3f4'), [ '#000000' ].concat(cols.map(() => '#666666')), fill('bold'));
+
+    // Most missed in the newest week first, then the week before, then A to Z.
+    const names = Object.keys(missed[c]).sort((a, b) => {
+      for (let k = 0; k < cols.length; k++) {
+        const d = (missed[c][b][cols[k]] || 0) - (missed[c][a][cols[k]] || 0);
+        if (d) return d;
+      }
+      return a.localeCompare(b);
+    });
+    names.forEach(n => {
+      const cells = cols.map(m => missed[c][n][m] === undefined ? '' : missed[c][n][m]);
+      push([n].concat(cells),
+        [null].concat(cells.map(v => v === '' || v === 0 ? null : v >= 4 ? '#f4a7a7' : v >= 2 ? '#fbd5d5' : '#fff4cc')),
+        ['#000000'].concat(cells.map(v => v === 0 ? '#bbbbbb' : '#000000')),
+        ['normal'].concat(cells.map(v => v >= 2 ? 'bold' : 'normal')));
+    });
+  });
+
+  const range = sh.getRange(1, 1, values.length, width);
+  range.setValues(values).setBackgrounds(bg).setFontColors(fg).setFontWeights(bold);
+  sh.getRange(1, 1).setFontSize(12);
+  sh.getRange(3, 2, values.length - 2, cols.length).setHorizontalAlignment('center');
+  sh.setFrozenRows(3);
+  sh.setFrozenColumns(1);
+  sh.setColumnWidth(1, 190);
+  for (let k = 0; k < cols.length; k++) sh.setColumnWidth(k + 2, 100);
+}
+
+/** "Raju" in Meet -> Raju Prajapati, when he is the only Raju in that cluster and nobody else claims the name. */
+function matchFirstNames_(people, att) {
+  const claimed = {};
+  people.forEach(p => p.aliases.forEach(a => { claimed[a] = true; }));
+  const byFirst = {};
+  people.forEach(p => { const f = norm_(p.name).split(' ')[0]; (byFirst[f] = byFirst[f] || []).push(p); });
+  Object.keys(att).forEach(k => {
+    if (claimed[k] || k.indexOf(' ') !== -1 || !byFirst[k] || byFirst[k].length !== 1) return;
+    byFirst[k][0].aliases.push(k);
+  });
 }
 
 /** Monday date -> "7-11 Dec", or "30 Nov-4 Dec" across months (Monday to Friday). */
