@@ -296,17 +296,25 @@ function rebuildAttendance_() {
   const ss = SpreadsheetApp.getActive();
   const sh = ss.getSheetByName(TAB.ATTENDANCE) || ss.insertSheet(TAB.ATTENDANCE);
 
-  const held = {};   // cluster -> monday -> {date: true}
-  const missed = {}; // cluster -> name -> monday -> count
-  const label = {};  // cluster key -> display name
-  readLog_().forEach(r => {
-    if (r.date < SETTINGS.TRACK_FROM || (r.status !== 'Present' && r.status !== 'Absent')) return;
+  const held = {};    // cluster -> monday -> {date: true}
+  const missed = {};  // cluster -> name -> monday -> [{date, proof}]
+  const joined = {};  // cluster|date -> how many people were in the call
+  const label = {};   // cluster key -> display name
+  const log = readLog_().filter(r => r.date >= SETTINGS.TRACK_FROM && (r.status === 'Present' || r.status === 'Absent'));
+  log.forEach(r => { if (r.status === 'Present') joined[r.cluster + '|' + r.date] = (joined[r.cluster + '|' + r.date] || 0) + 1; });
+  log.forEach(r => {
     const m = mondayOf_(r.date);
     label[r.cluster] = r.clusterRaw;
     ((held[r.cluster] = held[r.cluster] || {})[m] = held[r.cluster][m] || {})[r.date] = true;
     const person = ((missed[r.cluster] = missed[r.cluster] || {})[r.name] = missed[r.cluster][r.name] || {});
-    person[m] = (person[m] || 0) + (r.status === 'Absent' ? 1 : 0);
+    person[m] = person[m] || [];
+    if (r.status !== 'Absent') return;
+    const inCall = r.raw[4] ? 'joined at ' + fmtTime_(r.raw[4]) + ' and left after ' + (r.raw[6] || 0) + ' min' : 'not in the call';
+    person[m].push({ date: r.date, proof: prettyDate_(r.date, 'EEE d MMM') + ': ' + inCall +
+      ' (call held, ' + (joined[r.cluster + '|' + r.date] || 0) + ' ' + ((joined[r.cluster + '|' + r.date] || 0) === 1 ? 'person' : 'people') + ' attended)' });
   });
+  const codes = {};
+  clusters_().forEach(c => { codes[norm_(c.name)] = c; });
 
   const weeks = {};
   Object.keys(held).forEach(c => Object.keys(held[c]).forEach(m => { weeks[m] = true; }));
@@ -322,12 +330,12 @@ function rebuildAttendance_() {
   }
 
   const width = cols.length + 1;
-  const values = [], bg = [], fg = [], bold = [];
-  const push = (row, b, f, w) => { values.push(row); bg.push(b); fg.push(f); bold.push(w); };
+  const values = [], bg = [], fg = [], bold = [], notes = [];
+  const push = (row, b, f, w, n) => { values.push(row); bg.push(b); fg.push(f); bold.push(w); notes.push(n || fill('')); };
   const fill = v => new Array(width).fill(v);
 
   push(['Days missed per week'].concat(cols.map(() => '')), fill(null), fill('#000000'), fill('bold'));
-  push(['Red = missed 2+ days. Cluster rows show how many standups were held.'].concat(cols.map(() => '')), fill(null), fill('#888888'), fill('normal'));
+  push(['Each cell: days missed and which days. Hover a cell for the proof per date. Red = missed 2+. Cluster rows show standups held.'].concat(cols.map(() => '')), fill(null), fill('#888888'), fill('normal'));
   push(['Name'].concat(cols.map(weekLabel_)), fill('#e8eaed'), fill('#000000'), fill('bold'));
 
   const clusterOrder = clusters_().map(c => norm_(c.name)).filter(k => held[k])
@@ -339,30 +347,46 @@ function rebuildAttendance_() {
       fill('#f1f3f4'), [ '#000000' ].concat(cols.map(() => '#666666')), fill('bold'));
 
     // Most missed in the newest week first, then the week before, then A to Z.
+    const count = (n, m) => (missed[c][n][m] || []).length;
     const names = Object.keys(missed[c]).sort((a, b) => {
       for (let k = 0; k < cols.length; k++) {
-        const d = (missed[c][b][cols[k]] || 0) - (missed[c][a][cols[k]] || 0);
+        const d = count(b, cols[k]) - count(a, cols[k]);
         if (d) return d;
       }
       return a.localeCompare(b);
     });
+    const cfg = codes[c];
     names.forEach(n => {
-      const cells = cols.map(m => missed[c][n][m] === undefined ? '' : missed[c][n][m]);
+      const nums = cols.map(m => missed[c][n][m] === undefined ? '' : count(n, m));
+      const cells = cols.map((m, k) => {
+        const list = missed[c][n][m];
+        if (!list) return '';
+        if (!list.length) return 0;
+        return list.length + ': ' + list.map(x => prettyDate_(x.date, 'EEE d')).join(', ');
+      });
+      const cellNotes = cols.map(m => {
+        const list = missed[c][n][m];
+        if (!list || !list.length) return '';
+        return n + ' missed the ' + label[c] + ' standup' +
+          (cfg ? ' (meet.google.com/' + cfg.code + ', ' + cfg.time + ')' : '') + ':\n' +
+          list.map(x => '• ' + x.proof).join('\n') + '\nSource: Google Meet attendance records.';
+      });
       push([n].concat(cells),
-        [null].concat(cells.map(v => v === '' || v === 0 ? null : v >= 4 ? '#f4a7a7' : v >= 2 ? '#fbd5d5' : '#fff4cc')),
-        ['#000000'].concat(cells.map(v => v === 0 ? '#bbbbbb' : '#000000')),
-        ['normal'].concat(cells.map(v => v >= 2 ? 'bold' : 'normal')));
+        [null].concat(nums.map(v => v === '' || v === 0 ? null : v >= 4 ? '#f4a7a7' : v >= 2 ? '#fbd5d5' : '#fff4cc')),
+        ['#000000'].concat(nums.map(v => v === 0 ? '#bbbbbb' : '#000000')),
+        ['normal'].concat(nums.map(v => v >= 2 ? 'bold' : 'normal')),
+        [''].concat(cellNotes));
     });
   });
 
   const range = sh.getRange(1, 1, values.length, width);
-  range.setValues(values).setBackgrounds(bg).setFontColors(fg).setFontWeights(bold);
+  range.setValues(values).setBackgrounds(bg).setFontColors(fg).setFontWeights(bold).setNotes(notes);
   sh.getRange(1, 1).setFontSize(12);
   sh.getRange(3, 2, values.length - 2, cols.length).setHorizontalAlignment('center');
   sh.setFrozenRows(3);
   sh.setFrozenColumns(1);
   sh.setColumnWidth(1, 190);
-  for (let k = 0; k < cols.length; k++) sh.setColumnWidth(k + 2, 100);
+  for (let k = 0; k < cols.length; k++) sh.setColumnWidth(k + 2, 190);
 }
 
 /** "Raju" in Meet -> Raju Prajapati, when he is the only Raju in that cluster and nobody else claims the name. */
@@ -496,4 +520,7 @@ function nameFromEmail_(email) {
   if (!local) return '';
   return local.split(/[._-]+/).filter(Boolean).map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
 }
+function prettyDate_(dateStr, fmt) { return Utilities.formatDate(new Date(dateStr + 'T12:00:00Z'), 'UTC', fmt); }
+/** Log "Joined at" may come back as text "10:42" or as a time value. */
+function fmtTime_(v) { return v instanceof Date ? Utilities.formatDate(v, Session.getScriptTimeZone(), 'HH:mm') : String(v); }
 function norm_(s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(); }
