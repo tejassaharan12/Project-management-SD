@@ -13,7 +13,6 @@
  */
 
 const SETTINGS = {
-  MIN_MINUTES_PRESENT: 3,      // in the call less than this = missed
   CHECK_AFTER_MINUTES: 60,     // attendance is checked this long after each standup starts
   WORK_DAYS: [1, 2, 3, 4, 5],  // 1 = Mon ... 7 = Sun
   TRACK_FROM: '2026-12-07',    // ignore anything before this date (test calls)
@@ -257,12 +256,12 @@ function checkClusterDate_(c, dateStr) {
     const hits = p.aliases.map(a => att[a]).filter(Boolean);
     const earliest = hits.length ? new Date(Math.min.apply(null, hits.map(h => h.earliest.getTime()))) : null;
     const minutes = hits.reduce((s, h) => s + h.minutes, 0);
-    const status = earliest && minutes >= SETTINGS.MIN_MINUTES_PRESENT ? 'Present' : 'Absent';
+    const status = earliest ? 'Present' : 'Absent'; // joined at all = present
     rows.push([dateStr, c.name, p.name, status,
       earliest ? Utilities.formatDate(earliest, tz, 'HH:mm') : '',
       earliest ? Math.max(0, Math.round((earliest - standupStart) / 60000)) : '',
       earliest ? minutes : '',
-      earliest && status === 'Absent' ? 'Only stayed ' + minutes + ' min' : '']);
+      '']);
   });
   Object.keys(att).filter(k => !known[k]).forEach(k => {
     rows.push([dateStr, c.name, att[k].name, 'Unmatched', Utilities.formatDate(att[k].earliest, tz, 'HH:mm'), '', att[k].minutes, 'Not on Roster']);
@@ -337,7 +336,7 @@ function buildReport_(monday) {
     if (r.status === 'Present') d.present++;
     const p = c.people[r.name] || (c.people[r.name] = { name: r.name, missed: [] });
     if (r.status === 'Absent') {
-      p.missed.push(prettyDate_(r.date, 'EEE d MMM') + (r.raw[4] ? ' (left after ' + (r.raw[6] || 0) + ' min)' : ''));
+      p.missed.push(prettyDate_(r.date, 'EEE d MMM'));
     }
   });
   const keys = Object.keys(byCluster).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99) || a.localeCompare(b));
@@ -377,7 +376,6 @@ function buildReport_(monday) {
   });
 
   html += '<p style="color:#888;font-size:12px;margin-top:28px">Highlighted rows missed 2 or more standups. ' +
-    'Joining for less than ' + SETTINGS.MIN_MINUTES_PRESENT + ' minutes counts as missed. ' +
     'Source: Google Meet attendance records. Every person\'s daily record is attached as a CSV.</p></div>';
   html = html.replace('<div style="color:#666;margin-bottom:16px">' + range + '</div>',
     '<div style="color:#666;margin-bottom:8px">' + range + '</div><ul style="margin:0 0 8px;padding-left:18px">' +
@@ -468,7 +466,7 @@ function readLog_() {
   if (!sh || sh.getLastRow() < 2) return [];
   return sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS.Log.length).getValues()
     .map(r => ({ date: dateCell_(r[0]), cluster: norm_(r[1]), clusterRaw: String(r[1]).trim(), name: String(r[2]),
-      status: String(r[3]) === 'Late' ? 'Present' : String(r[3]), raw: r }));
+      status: String(r[3]) === 'Late' || (String(r[3]) === 'Absent' && String(r[4]).trim()) ? 'Present' : String(r[3]), raw: r }));
 }
 
 /** Replaces existing rows for this date + cluster, so re-running a day is safe. */

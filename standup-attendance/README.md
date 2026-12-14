@@ -14,11 +14,10 @@ Checks who joined each cluster's Google Meet standup and emails the operations m
 
 Sent every Friday around 6pm to `REPORT_TO`, with `REPORT_CC` copied. For each cluster it includes:
 - How many standups were held, and how many people joined each day (proof the calls happened)
-- Everyone who missed at least one standup: how many they missed and the exact dates. People who missed 2 or more are highlighted.
+- Everyone who missed at least one standup: how many they missed and the exact dates. People who missed 2 or more are highlighted. Joining the call at all counts as attending.
 - Who attended every standup
 - A CSV attachment with every person's record for every day, as backup proof
 
-Joining for less than 3 minutes counts as missed.
 
 ## Menu (Standup)
 
