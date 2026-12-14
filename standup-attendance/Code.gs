@@ -20,6 +20,7 @@ const SETTINGS = {
   REPORT_CC: ['tejas.saharan@storydigital.in'],      // copied on the report ([] for nobody)
   REPORT_DAY: 'FRIDAY',        // the week's report is sent on this day...
   REPORT_HOUR: 18,             // ...around this hour (after the last standup of the week)
+  EMAIL_MIN_MISSED: 3,         // the email lists people who missed at least this many; everyone is in the CSV
   ADMIN_EMAIL: 'tejas.saharan@storydigital.in', // gets an email if a check fails
 };
 
@@ -297,7 +298,7 @@ function sendWeeklyReport() {
   if (!report) return; // no standups this week (e.g. holiday week): nothing to send
   MailApp.sendEmail({
     to: SETTINGS.REPORT_TO.join(','), cc: SETTINGS.REPORT_CC.join(','),
-    subject: report.subject, htmlBody: report.html, attachments: [report.csv],
+    subject: report.subject, htmlBody: report.html, attachments: report.files,
   });
 }
 
@@ -306,7 +307,7 @@ function previewReport() {
   checkTodayIfStarted_();
   const report = buildReport_(mondayOf_(today_()));
   if (!report) return SpreadsheetApp.getActive().toast('No standups recorded this week yet.', 'Standup', 8);
-  MailApp.sendEmail({ to: Session.getEffectiveUser().getEmail(), subject: '[Preview] ' + report.subject, htmlBody: report.html, attachments: [report.csv] });
+  MailApp.sendEmail({ to: Session.getEffectiveUser().getEmail(), subject: '[Preview] ' + report.subject, htmlBody: report.html, attachments: report.files });
   SpreadsheetApp.getActive().toast('Preview sent to ' + Session.getEffectiveUser().getEmail(), 'Standup', 8);
 }
 
@@ -335,9 +336,7 @@ function buildReport_(monday) {
     d.total++;
     if (r.status === 'Present') d.present++;
     const p = c.people[r.name] || (c.people[r.name] = { name: r.name, missed: [] });
-    if (r.status === 'Absent') {
-      p.missed.push(prettyDate_(r.date, 'EEE d MMM'));
-    }
+    if (r.status === 'Absent') p.missed.push(r.date);
   });
   const keys = Object.keys(byCluster).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99) || a.localeCompare(b));
 
@@ -345,49 +344,49 @@ function buildReport_(monday) {
   const td = 'style="border:1px solid #e0e0e0;padding:6px 10px;vertical-align:top"';
   const th = 'style="border:1px solid #e0e0e0;padding:6px 10px;background:#f5f5f5;text-align:left"';
   let html = '<div style="font-family:Arial,sans-serif;font-size:14px;color:#222">' +
-    '<h2 style="margin:0 0 4px">Standup attendance</h2><div style="color:#666;margin-bottom:16px">' + range + '</div>';
+    '<h2 style="margin:0 0 4px">Standup attendance</h2><div style="color:#666">' + range + '</div>';
 
-  const summary = [];
+  const min = SETTINGS.EMAIL_MIN_MISSED;
+  const summaryRows = [['Cluster', 'Name', 'Standups held', 'Missed', 'Dates missed']];
   keys.forEach(k => {
     const c = byCluster[k];
     const days = Object.keys(c.days).sort();
     const held = days.length;
-    const people = Object.keys(c.people).map(n => c.people[n]);
-    const missers = people.filter(p => p.missed.length).sort((a, b) => b.missed.length - a.missed.length || a.name.localeCompare(b.name));
-    const full = people.filter(p => !p.missed.length).map(p => p.name).sort();
-    const repeat = missers.filter(p => p.missed.length >= 2).length;
-    summary.push(c.name + ': ' + missers.length + ' of ' + people.length + ' missed at least one standup' + (repeat ? ', ' + repeat + ' missed 2 or more' : ''));
+    const people = Object.keys(c.people).map(n => c.people[n])
+      .sort((a, b) => b.missed.length - a.missed.length || a.name.localeCompare(b.name));
+    people.forEach(p => summaryRows.push([c.name, p.name, held, p.missed.length, p.missed.map(d => prettyDate_(d, 'EEE d MMM')).join(', ')]));
+    const flagged = people.filter(p => p.missed.length >= min);
 
     const cfg = codes[k];
     html += '<h3 style="margin:24px 0 4px">' + c.name + '</h3>' +
       '<div style="color:#666;margin-bottom:8px">' + held + ' standup' + (held === 1 ? '' : 's') + ' held' +
-      (cfg ? ' at ' + cfg.time + ' on meet.google.com/' + cfg.code : '') + '. ' +
-      'People who joined each day: ' + days.map(d => prettyDate_(d, 'EEE d') + ': ' + c.days[d].present + ' of ' + c.days[d].total).join(', ') + '</div>';
+      (cfg ? ' at ' + cfg.time : '') + '. People who joined each day: ' +
+      days.map(d => prettyDate_(d, 'EEE d') + ': ' + c.days[d].present + ' of ' + c.days[d].total).join(', ') + '</div>';
 
-    if (missers.length) {
-      html += '<table style="border-collapse:collapse;margin-bottom:8px"><tr><th ' + th + '>Name</th><th ' + th + '>Missed</th><th ' + th + '>Dates missed</th></tr>' +
-        missers.map(p => '<tr' + (p.missed.length >= 2 ? ' style="background:#fdecea"' : '') + '><td ' + td + '>' + p.name + '</td>' +
-          '<td ' + td + '><b>' + p.missed.length + ' of ' + held + '</b></td><td ' + td + '>' + p.missed.join('<br>') + '</td></tr>').join('') +
-        '</table>';
+    if (flagged.length) {
+      html += '<p style="margin:0 0 8px"><b>' + flagged.length + ' of ' + people.length + '</b> missed ' + min + ' or more standups:</p>' +
+        '<table style="border-collapse:collapse;margin-bottom:8px"><tr><th ' + th + '>Name</th><th ' + th + '>Missed</th><th ' + th + '>Dates missed</th></tr>' +
+        flagged.map(p => '<tr><td ' + td + '>' + p.name + '</td><td ' + td + '><b>' + p.missed.length + ' of ' + held + '</b></td>' +
+          '<td ' + td + '>' + p.missed.map(d => prettyDate_(d, 'EEE d MMM')).join('<br>') + '</td></tr>').join('') + '</table>';
     } else {
-      html += '<p>Everyone attended every standup.</p>';
+      html += '<p>Nobody missed ' + min + ' or more standups this week.</p>';
     }
-    if (full.length && missers.length) html += '<div style="color:#666">Attended every standup: ' + full.join(', ') + '</div>';
   });
 
-  html += '<p style="color:#888;font-size:12px;margin-top:28px">Highlighted rows missed 2 or more standups. ' +
-    'Source: Google Meet attendance records. Every person\'s daily record is attached as a CSV.</p></div>';
-  html = html.replace('<div style="color:#666;margin-bottom:16px">' + range + '</div>',
-    '<div style="color:#666;margin-bottom:8px">' + range + '</div><ul style="margin:0 0 8px;padding-left:18px">' +
-    summary.map(x => '<li>' + x + '</li>').join('') + '</ul>');
+  html += '<p style="color:#888;font-size:12px;margin-top:28px">Only people who missed ' + min + ' or more standups are listed. ' +
+    'Everyone\'s weekly numbers are in the attached summary CSV, and each day\'s record is in the daily CSV. ' +
+    'Source: Google Meet attendance records.</p></div>';
 
-  const csvRows = [['Date', 'Cluster', 'Name', 'Status', 'Joined at', 'Minutes in call']].concat(
+  const toCsv = (rows, name) => Utilities.newBlob(rows.map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\n'), 'text/csv', name);
+  const dailyRows = [['Date', 'Cluster', 'Name', 'Status', 'Joined at', 'Minutes in call']].concat(
     log.slice().sort((a, b) => a.date.localeCompare(b.date) || a.clusterRaw.localeCompare(b.clusterRaw) || a.name.localeCompare(b.name))
       .map(r => [r.date, r.clusterRaw, r.name, r.status === 'Present' ? 'Joined' : 'Missed', r.raw[4] ? fmtTime_(r.raw[4]) : '', r.raw[6] === '' ? '' : r.raw[6]]));
-  const csv = Utilities.newBlob(csvRows.map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\n'),
-    'text/csv', 'standup-attendance-' + monday + '-to-' + friday + '.csv');
+  const files = [
+    toCsv(summaryRows, 'standup-summary-' + monday + '-to-' + friday + '.csv'),
+    toCsv(dailyRows, 'standup-daily-' + monday + '-to-' + friday + '.csv'),
+  ];
 
-  return { subject: 'Standup attendance, ' + range, html: html, csv: csv };
+  return { subject: 'Standup attendance, ' + range, html: html, files: files };
 }
 
 /** "Raju" in Meet -> Raju Prajapati, when he is the only Raju in that cluster and nobody else claims the name. */
