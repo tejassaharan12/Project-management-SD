@@ -20,22 +20,28 @@ for c, x in det.items():
         owner=(x.get('user') or {}).get('username'), type='Reel' if x.get('product_type') == 'clips' else 'Static', how='; '.join(how) or 'No visible tag or hashtag (from campaign sheet)',
         piy=True, insheet=True, paid=bool(x.get('is_paid_partnership')), views=x.get('play_count'), likes=x.get('like_count'), comments=x.get('comment_count'),
         cap=re.sub(r'\s+', ' ', cap)[:300], only_generic=False))
+M = json.load(open(f'{K}/piy_class.json'))
+for x in rows:
+    if x['insheet']: x['pc'], x['why'] = 'Confirmed', 'In campaign sheet'
+    elif x['code'] in M: x['pc'], x['why'] = M[x['code']]
+    else: x['pc'], x['why'] = 'No', ''
+    x['piy'] = x['pc'] != 'No'
 conf = sorted([r for r in rows if not r['only_generic']], key=lambda r: r['date'], reverse=True)
 unc = sorted([r for r in rows if r['only_generic']], key=lambda r: r['date'], reverse=True)
 navy = PatternFill('solid', fgColor='1F2A44'); white = Font(bold=True, color='FFFFFF')
-HDR = ['Date', 'Account', 'Link', 'Format', 'How Wild Stone appears', 'Piyush campaign', 'In campaign sheet', 'Paid partnership', 'Views', 'Likes', 'Comments', 'Caption (first 300 chars)']
-W = [11, 24, 44, 9, 48, 10, 10, 10, 12, 10, 10, 70]
+HDR = ['Date', 'Account', 'Link', 'Format', 'How Wild Stone appears', 'Piyush campaign', 'Why it counts as Piyush', 'In campaign sheet', 'Paid partnership', 'Views', 'Likes', 'Comments', 'Caption (first 300 chars)']
+W = [11, 24, 44, 9, 48, 11, 40, 10, 10, 12, 10, 10, 70]
 def table(ws, data, start=1):
     for i, h in enumerate(HDR, 1):
         c = ws.cell(start, i, h); c.font = white; c.fill = navy; c.alignment = Alignment(wrap_text=True, vertical='center')
-        ws.column_dimensions[chr(64 + i)].width = W[i - 1]
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = W[i - 1]
     for n, r in enumerate(data, start + 1):
-        v = [r['date'], r['owner'], r['url'], r['type'], r['how'], 'Yes' if r['piy'] else 'No', 'Yes' if r['insheet'] else 'No', 'Yes' if r['paid'] else '',
+        v = [r['date'], r['owner'], r['url'], r['type'], r['how'], r['pc'], r['why'], 'Yes' if r['insheet'] else 'No', 'Yes' if r['paid'] else '',
              r['views'], r['likes'] if (r['likes'] or 0) >= 0 else None, r['comments'], r['cap']]
         for i, val in enumerate(v, 1): ws.cell(n, i, val)
         ws.cell(n, 3).hyperlink = r['url']; ws.cell(n, 3).font = Font(color='1155CC', underline='single')
-        for i in (9, 10, 11): ws.cell(n, i).number_format = '#,##0'
-    ws.freeze_panes = ws.cell(start + 1, 3); ws.auto_filter.ref = f'A{start}:L{start + len(data)}'
+        for i in (10, 11, 12): ws.cell(n, i).number_format = '#,##0'
+    ws.freeze_panes = ws.cell(start + 1, 3); ws.auto_filter.ref = f'A{start}:M{start + len(data)}'
 wb = openpyxl.Workbook(); S = wb.active; S.title = 'Summary'
 S.column_dimensions['A'].width = 46; S.column_dimensions['B'].width = 14; S.column_dimensions['C'].width = 14
 r = 1
@@ -49,6 +55,11 @@ line('Wild Stone on Instagram: tags, mentions and hashtags', bold=True, size=14)
 line('1 Nov to 16 Dec 2026. Public data pulled 16 Dec 2026.'); r += 1
 line('Posts that mention Wild Stone', 'All', 'Piyush campaign', bold=True)
 line('Total posts', len(conf), sum(x['piy'] for x in conf))
+line('  Piyush: confirmed', None, sum(x['pc'] == 'Confirmed' for x in conf))
+line('    of which in campaign sheet', None, sum(x['insheet'] for x in conf))
+line('    of which found organically (not in sheet)', None, sum(x['pc'] == 'Confirmed' and not x['insheet'] for x in conf))
+line('  Piyush: likely (Piyush not named)', None, sum(x['pc'] == 'Likely' for x in conf))
+line('Mention type', bold=True)
 for k in ['Tagged @wildstoneofficial in post', '@wildstoneofficial in caption', 'Hashtags', 'Collab with @wildstoneofficial', 'Wild Stone own post']:
     line('  ' + k, sum(k in x['how'] for x in conf), sum(k in x['how'] and x['piy'] for x in conf))
 line('  Paid partnership label on', sum(x['paid'] for x in conf), sum(x['paid'] and x['piy'] for x in conf))
@@ -69,16 +80,17 @@ r += 1; line('Top 15 accounts by number of posts', 'Posts', 'Piyush posts', bold
 for o, n in collections.Counter(x['owner'] for x in conf).most_common(15): line('  @' + str(o), n, sum(1 for x in conf if x['owner'] == o and x['piy']))
 r += 1; line('Campaign sheet check (Piyush x Wild Stone, 89 Instagram links)', bold=True)
 line('  Found by this sweep', len(sheet & have)); line('  Not found by sweep, added from the sheet', len(det))
-line('  Piyush-related posts found that are NOT in the campaign sheet', sum(1 for x in conf if x['piy'] and not x['insheet']))
+line('  Piyush posts found that are NOT in the campaign sheet (confirmed + likely)', sum(1 for x in conf if x['piy'] and not x['insheet']))
 r += 1; line('How to read this', bold=True)
-for t in ['Piyush campaign = uses #LogTohNoticeKarenge, #LogToNoticeKarenge or #WildStonexPiyush, mentions Piyush, or is in the campaign sheet.',
+for t in ['Piyush campaign: every post was checked by hand. #LogTohNoticeKarenge alone does not count: it is Wild Stone\'s brand tagline and also sits on Prive, Diwali and gift-box posts.',
+          'Confirmed = in the campaign sheet, names Piyush, uses #WildStonexPiyush, or is a contest entry. Likely = same meme-page wave or a recreation of the Piyush transition trend, without naming him.',
           'Tagged = @wildstoneofficial tagged on the photo or video. Covers every tagged post since 1 Nov.',
           'Hashtag results: Instagram only shows part of each hashtag feed, so some hashtag-only posts may be missing.',
           'Stories are not included: they expire after 24 hours and cannot be pulled back.',
           "Unconfirmed tab: posts Instagram's hashtag search returned but with no Wild Stone tag, mention or hashtag visible. Not counted above."]:
     line('  ' + t)
 table(wb.create_sheet('All mentions'), conf)
-table(wb.create_sheet('Piyush campaign'), [x for x in conf if x['piy']])
+table(wb.create_sheet('Piyush campaign'), sorted([x for x in conf if x['piy']], key=lambda x: (x['pc'] != 'Confirmed', x['date'])))
 table(wb.create_sheet('Unconfirmed'), unc)
 wb.save(OUT)
 print('confirmed', len(conf), 'piyush', sum(x['piy'] for x in conf), 'not in sheet', sum(1 for x in conf if x['piy'] and not x['insheet']), 'unconfirmed', len(unc), 'accounts', len({x['owner'] for x in conf}))
