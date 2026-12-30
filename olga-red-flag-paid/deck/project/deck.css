@@ -87,3 +87,37 @@ p { margin: 0; font-size: 32px; line-height: 1.4; color: var(--soft); }
 /* motion */
 @keyframes rise { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: translateY(0); } }
 .num, .fact, .card { animation: rise 500ms ease-out both; animation-delay: calc(var(--i, 0) * 120ms); }
+
+/* galleries of ad frames */
+.gallery { display: flex; gap: 40px; justify-content: space-between; }
+.frame { display: flex; flex-direction: column; gap: 14px; width: 244px; }
+.frame img { width: 244px; height: 434px; object-fit: cover; border-radius: 12px; }
+.frame .t { font-size: 24px; font-weight: 600; color: var(--ink); line-height: 1.3; }
+.frame .s { font-size: 24px; color: var(--soft); line-height: 1.3; }
+.frame.hot img { border: 4px solid var(--red); }
+
+/* screenshots of search and display ads */
+.shots { display: flex; gap: 40px; align-items: flex-start; }
+.shot { background: #FFFFFF; border-radius: 12px; box-shadow: 0 8px 24px rgba(22,33,58,0.12); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.shot img { object-fit: contain; }
+.shot .c { font-size: 24px; color: var(--soft); line-height: 1.3; }
+
+/* horizontal bar chart */
+.hbars { display: flex; flex-direction: column; gap: 18px; }
+.hbar { display: grid; grid-template-columns: 260px 1fr 140px; gap: 20px; align-items: center; }
+.hbar .lbl { font-size: 28px; color: var(--ink); }
+.hbar .val { font-size: 28px; color: var(--soft); text-align: right; }
+.hbar .trk { height: 40px; }
+.hbar .fill { height: 40px; background: var(--muted); }
+.hbar.hot .fill { background: var(--red); }
+.hbar.hot .lbl, .hbar.hot .val { color: var(--red); font-weight: 600; }
+
+/* vertical monthly bars */
+.vbars { display: flex; align-items: flex-end; gap: 10px; height: 420px; border-bottom: 3px solid var(--ink); }
+.vbar { flex: 1; background: var(--muted); }
+.vbar.hot { background: var(--red); }
+.months { display: flex; gap: 10px; }
+.months p { flex: 1; font-size: 24px; color: var(--soft); text-align: center; }
+
+.tag { font-size: 26px; font-weight: 600; color: var(--paper); background: var(--ink); padding: 8px 16px; border-radius: 8px; align-self: flex-start; }
+.quote { font-size: 30px; line-height: 1.4; color: var(--ink); border-left: 6px solid var(--red); padding-left: 24px; }
